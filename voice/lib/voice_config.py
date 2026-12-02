@@ -4,7 +4,7 @@ voice/voice.json      — the catalogue: engine, speed, female and male voice fo
 genius.config.json    — the user's choice: "language", "gender" (top level: they drive both the voice
                         and the grammatical gender of Claude's text) and "voice": {"enabled", "status"}.
                         Empty after a clone; onboarding fills it on the first run.
-Speaks by default, also before onboarding; silent only after `speak off` or "enabled": false.
+Silent until the owner turns the voice on at setup (`bin/genius voice`) or with `speak on`.
 Language of a text is detected by script: Cyrillic -> uk, otherwise en.
 """
 import json
@@ -15,7 +15,7 @@ VOICE_DIR = os.path.dirname(LIB)
 ROOT = os.path.dirname(VOICE_DIR)
 CATALOGUE = os.path.join(VOICE_DIR, "voice.json")
 USER_CONFIG = os.path.join(ROOT, "genius.config.json")
-USER_DEFAULT = {"gender": "female", "enabled": True, "confirmed": False, "status": True}
+USER_DEFAULT = {"gender": "female", "enabled": False, "confirmed": False, "status": True}
 
 
 def _read(path):

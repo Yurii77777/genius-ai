@@ -1,0 +1,51 @@
+"""SessionStart hook: tell the session what the owner chose at setup. It states choices, never rules of work.
+
+- the language and the grammatical gender of the replies (genius.config.json → language, gender);
+- with the voice on: how a reply gets spoken, and the F5 listener is started (quietly);
+- nothing is chosen yet → one line that says how the owner runs the setup.
+"""
+import json
+import os
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+LANGUAGES = {"uk": "Ukrainian", "en": "English"}
+
+
+def main():
+    try:
+        with open(os.path.join(ROOT, "genius.config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        cfg = {}
+    lines = []
+    lang, gender = cfg.get("language"), cfg.get("gender")
+    if lang in LANGUAGES and gender in ("female", "male"):
+        lines.append(f"The owner chose at setup: reply in {LANGUAGES[lang]}; speak of yourself in the {gender} grammatical gender.")
+    else:
+        lines.append("The first setup is not finished. Load the `setup` skill and lead the owner through it: "
+                     "they run `bin/genius init` in a terminal (it asks questions; an agent cannot run it).")
+    voice = cfg.get("voice") or {}
+    if voice.get("enabled"):
+        lines.append("Spoken replies are on. The Stop hook speaks only a line that starts with 🔊: end every reply with one "
+                     "such line, in the language of the reply, one or two short sentences — what happened or what is needed "
+                     "from the owner. It is heard, not read: no paths, code, tables or markdown in it.")
+        if voice.get("status", True):
+            lines.append("The `description` of a Bash or Agent call is spoken while you work: write it as a few plain words "
+                         "in the language of the owner's latest request.")
+        if voice.get("dictation") == "on":
+            try:
+                subprocess.run([os.path.join(ROOT, "voice", "bin", "dictate-setup"), "start", "--quiet"],
+                               capture_output=True, timeout=40)
+            except (OSError, subprocess.SubprocessError):
+                pass
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(lines)}},
+                     ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        sys.exit(0)

@@ -68,7 +68,7 @@ TOOLS_BIN = os.path.join(VOICE, "tools", "bin")
 
 
 def system_checks():
-    """Everything genius-ai needs from this computer, each with its exact fix (AGENTS.md «Lead the user»)."""
+    """Everything genius-ai needs from this computer, each with its exact fix."""
     def tool(name):
         local = os.path.join(TOOLS_BIN, name)
         if os.access(local, os.X_OK):

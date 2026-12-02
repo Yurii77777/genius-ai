@@ -1,0 +1,92 @@
+#!/bin/bash
+# kb-lock — the knowledge base's checks under root. Run it yourself:  sudo bin/kb-lock install | uninstall
+#                                                                     bin/kb-lock status
+# install: copies the checking code, the public key and the signing tool to a folder that only root can
+# change, and puts the hooks into the system settings of Claude Code (they run in every session and no
+# session can remove them). The records stay in the user's own folder: a record counts only when the
+# owner's Secure Enclave key signed it, so a changed file there is ignored, never trusted.
+# Read this file before you give it your password: it runs as root.
+set -euo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+SRC="$(cd "$(dirname "$0")/.." && pwd -P)"
+APP="genius-ai-pro"   # the same name as APP in bin/lib/kb.py
+LOCK="/Library/Application Support/$APP/kb-lock"
+MANAGED="/Library/Application Support/ClaudeCode/managed-settings.json"
+OWNER="${SUDO_USER:-$(id -un)}"
+DATA="$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')/Library/Application Support/$APP/kb"
+FILES="know.py kb.py know_slash.py kb_guard.py gate.py actions.py"
+PY="/usr/bin/python3 -I"
+
+hooks() {  # $1 = on | off : our entries in the system settings, nothing else is touched
+  /usr/bin/python3 -I - "$MANAGED" "$LOCK" "$1" <<'PYEOF'
+import json, os, sys
+path, lock, mode = sys.argv[1:4]
+try:
+    with open(path, encoding="utf-8") as f:
+        d = json.load(f)
+except FileNotFoundError:
+    d = {}
+TAG = "# genius-ai-pro-kb-lock"
+hooks = d.setdefault("hooks", {})
+for groups in hooks.values():
+    for g in groups:
+        g["hooks"] = [h for h in g.get("hooks", []) if TAG not in h.get("command", "")]
+for ev in list(hooks):
+    hooks[ev] = [g for g in hooks[ev] if g.get("hooks")]
+    if not hooks[ev]:
+        del hooks[ev]
+def cmd(script, args, timeout):
+    return {"type": "command", "timeout": timeout,
+            "command": f'/usr/bin/python3 -I "{lock}/{script}" {args} 2>/dev/null || true  {TAG}'.replace("  ", " ")}
+if mode == "on":
+    hooks.setdefault("UserPromptSubmit", []).append({"hooks": [cmd("know_slash.py", "", 180), cmd("know.py", "hook user", 20)]})
+    hooks.setdefault("UserPromptExpansion", []).append({"matcher": "know", "hooks": [cmd("know_slash.py", "", 180)]})
+    hooks.setdefault("PostToolUse", []).append({"hooks": [cmd("know.py", "step user", 10)]})
+    hooks.setdefault("Stop", []).append({"hooks": [cmd("know.py", "stop user", 20)]})
+    hooks.setdefault("PreToolUse", []).append({"hooks": [cmd("kb_guard.py", "", 5)]})
+    gate = {"type": "command", "timeout": 20, "command": f'/usr/bin/python3 -I "{lock}/gate.py" hook {TAG}'}
+    hooks["PreToolUse"].append({"matcher": "Bash", "hooks": [gate]})          # no «|| true»: a broken gate must not pass silently
+    hooks["UserPromptSubmit"].append({"hooks": [cmd("gate.py", "slash", 180)]})
+    hooks["UserPromptExpansion"].append({"matcher": "gate", "hooks": [cmd("gate.py", "slash", 180)]})
+if not hooks:
+    d.pop("hooks")
+os.makedirs(os.path.dirname(path), exist_ok=True)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(d, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+os.replace(tmp, path)
+PYEOF
+  chown root:wheel "$MANAGED"; chmod 644 "$MANAGED"
+}
+
+case "${1:-status}" in
+install)
+  [ "$(id -u)" = 0 ] || { echo "run it with sudo: sudo $0 install"; exit 1; }
+  for f in $FILES; do [ -f "$SRC/bin/lib/$f" ] || { echo "missing $SRC/bin/lib/$f"; exit 1; }; done
+  mkdir -p "$LOCK"
+  if [ ! -f "$LOCK/pub.pem" ]; then               # the key is pinned once; a later install never replaces it
+    [ -f "$DATA/pub.pem" ] && [ -f "$DATA/kbkey" ] || { echo "no key in $DATA"; exit 1; }
+    cp "$DATA/pub.pem" "$LOCK/pub.pem"; cp "$DATA/kbkey" "$LOCK/kbkey"
+  fi
+  for f in $FILES; do cp "$SRC/bin/lib/$f" "$LOCK/$f"; done
+  printf '%s\n' "$SRC" > "$LOCK/root.path"
+  chown -R root:wheel "/Library/Application Support/$APP"
+  chmod 755 "/Library/Application Support/$APP" "$LOCK" "$LOCK/kbkey"
+  chmod 644 "$LOCK"/*.py "$LOCK/pub.pem" "$LOCK/root.path"
+  [ -f "$MANAGED" ] && cp -p "$MANAGED" "$MANAGED.before-kb-lock.$(date +%Y%m%d%H%M%S)"
+  hooks on
+  echo "locked: $LOCK (root)"; echo "key: $(openssl pkey -pubin -in "$LOCK/pub.pem" -outform DER | shasum -a 256 | cut -c1-32)"
+  echo "hooks: $MANAGED — they work in new Claude Code sessions" ;;
+uninstall)
+  [ "$(id -u)" = 0 ] || { echo "run it with sudo: sudo $0 uninstall"; exit 1; }
+  [ -f "$MANAGED" ] && hooks off
+  rm -rf "$LOCK"; echo "unlocked: the checks run from $SRC/bin/lib again" ;;
+status)
+  if [ -f "$LOCK/pub.pem" ]; then
+    echo "lock: on · $(stat -f '%Su:%Sg %Sp' "$LOCK") · key $(openssl pkey -pubin -in "$LOCK/pub.pem" -outform DER | shasum -a 256 | cut -c1-32)"
+    for f in $FILES; do cmp -s "$SRC/bin/lib/$f" "$LOCK/$f" && echo "  $f: same as the repo" || echo "  $f: DIFFERS from the repo (sudo $0 install takes the repo's)"; done
+    grep -c "genius-ai-pro-kb-lock" "$MANAGED" 2>/dev/null | sed 's/^/  system hooks: /'
+  else echo "lock: off — sudo $0 install"; fi ;;
+*) echo "usage: sudo $0 install | uninstall ; $0 status"; exit 2 ;;
+esac

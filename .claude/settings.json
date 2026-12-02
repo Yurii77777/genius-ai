@@ -3,113 +3,63 @@
     "SessionStart": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_start.py\" 2>/dev/null || true",
-            "timeout": 70,
-            "statusMessage": "genius-ai: читаю конфіг"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/speak_reply.py\" 2>/dev/null || true",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/daylog.py\" hook 2>/dev/null || true",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/done_auto.py\" hook 2>/dev/null || true",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" stop 2>/dev/null || true",
-            "timeout": 20
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" learn 2>/dev/null || true",
-            "timeout": 5
-          }
+          { "type": "command", "timeout": 60, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/session_start.py\" 2>/dev/null || true" }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/sound_command.py\" 2>/dev/null || true",
-            "timeout": 8
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/speak_reply.py\" stop 2>/dev/null || true",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/daylog.py\" hook 2>/dev/null || true",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" hook 2>/dev/null || true",
-            "timeout": 20
-          },
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/shelf.py\" hook 2>/dev/null || true",
-            "timeout": 5
-          }
+          { "type": "command", "timeout": 8, "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/sound_command.py\" 2>/dev/null || true" },
+          { "type": "command", "timeout": 5, "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/speak_reply.py\" stop 2>/dev/null || true" },
+          { "type": "command", "timeout": 180, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know_slash.py\" 2>/dev/null || true" },
+          { "type": "command", "timeout": 180, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" slash 2>/dev/null || true" },
+          { "type": "command", "timeout": 20, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" hook 2>/dev/null || true" }
+        ]
+      }
+    ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "know",
+        "hooks": [
+          { "type": "command", "timeout": 180, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know_slash.py\" 2>/dev/null || true" }
+        ]
+      },
+      {
+        "matcher": "gate",
+        "hooks": [
+          { "type": "command", "timeout": 180, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" slash 2>/dev/null || true" }
         ]
       }
     ],
     "PreToolUse": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/work_status.py\" 2>/dev/null || true",
-            "timeout": 3
-          }
+          { "type": "command", "timeout": 5, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/kb_guard.py\"" },
+          { "type": "command", "timeout": 3, "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/work_status.py\" 2>/dev/null || true" }
         ]
       },
       {
-        "matcher": "Agent|Task",
+        "matcher": "Bash",
         "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/critic.py\" hook 2>/dev/null || true",
-            "timeout": 200,
-            "statusMessage": "genius-ai: критика брифу"
-          }
+          { "type": "command", "timeout": 20, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" hook" }
         ]
       }
     ],
     "PostToolUse": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" step 2>/dev/null || true",
-            "timeout": 10
-          }
+          { "type": "command", "timeout": 10, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" step 2>/dev/null || true" }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "timeout": 10, "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/speak_reply.py\" 2>/dev/null || true" },
+          { "type": "command", "timeout": 20, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" stop 2>/dev/null || true" }
         ]
       }
     ]
-  },
-  "statusLine": {
-    "type": "command",
-    "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/bin/lib/statusline.py\" 2>/dev/null || true"
   }
 }

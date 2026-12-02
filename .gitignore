@@ -1,18 +1,26 @@
-tmp/
-__pycache__/
-*.pyc
-.DS_Store
+# personal: created on the owner's computer, never in the product
+genius.config.json
+.claude/settings.local.json
+config/
+data/
+projects/
+state/
+scratchpad*
+.env
+.tools/
+.lavish/
+.no-mistakes/
+.fm-secondmate-home
+.fm-secondmate-parent
+
+# the voice: built and downloaded by voice/bin/install
 voice/.venv/
 voice/models/
+voice/tools/
 voice/run/
 voice/build/
 voice/legacy/
-voice/tools/
-state/
-# personal data of this user — never in the product repo (AGENTS.md «Product and personal data»)
-genius.config.json
-projects/*
-!projects/_template/
-backup/
-.claude/scheduled_tasks.lock
-.claude/settings.local.json
+
+.DS_Store
+__pycache__/
+*.pyc

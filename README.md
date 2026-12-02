@@ -1,166 +1,267 @@
 # genius-ai
 
-A control layer over every project and service on your Mac.
-You open Claude Code in this folder, and Claude becomes the monitor: it knows your projects, watches their state, and talks to you by text and, optionally, by voice.
+A knowledge base for your coding agents that only you can write, with an optional local voice.
 
-## What it does
+You state a rule once. A hook finds it and gives it to the agent at the moment it matters.
+An agent can read the base. It cannot add, change or remove a record: every record carries your signature,
+made with Touch ID by a key in the Secure Enclave of your Mac.
 
-- **Monitors projects.** For each local project: branch, uncommitted work, ahead/behind upstream, open PRs, failed and running CI workflows.
-- **Monitors services.** GitHub, prod URLs (HTTP status, response time, TLS), Vercel deployments, RunPod pods.
-- **Keeps project rules.** Each project gets a short rules file (`projects/<name>/AGENTS.md`): what it is, how it deploys, release windows, where to look for details. Claude reads it before any work with the project.
-- **Live control.** While the session is open, Claude runs `bin/status` every 15 minutes and reports changes at once.
-- **Pending operations.** Long operations (CI, release, deploy) are written to `state/operations.json` and survive the end of a session.
-- **Persona.** You choose the language (Ukrainian or English), the grammatical gender, and the tone (`peer`, `business`, `warm`, or your own words).
-- **Voice (optional).** Local text-to-speech for replies and work statuses; local dictation with F5. No cloud, no account.
+macOS only.
 
-Monitoring is read-only. Claude changes nothing in a monitored project or service unless you ask.
+## Where the worker machinery comes from
 
-## How it works
+The scripts that start, watch, steer and land worker agents (`bin/fm-*`, `bin/backends/`, the skills and documents
+they name, and their tests) come from [firstmate](https://github.com/kunchenguid/firstmate) by Kun Chen, taken at
+commit `d2859c40` under the MIT licence. Its licence text is in `LICENSES/firstmate-MIT.txt`. From that commit on
+the code is maintained here and does not follow firstmate's later changes.
 
-```
-genius-ai/
-├── AGENTS.md                 all rules for the agent (CLAUDE.md only imports it)
-├── .claude/
-│   ├── settings.json         hooks: SessionStart, UserPromptSubmit, PreToolUse, Stop
-│   └── hooks/session_start.py
-├── bin/
-│   ├── genius                start a session; save / restore / new / adopt / where
-│   └── status                live state of all projects and services
-├── persona/tones.json        tone presets
-├── projects/_template/       copy of the rules for a new project
-├── voice/                    everything for the voice (see «Voice»)
-│
-├── genius.config.json        ← personal, gitignored: language, persona, projects, services
-├── projects/<name>/          ← personal, gitignored: rules of each project
-└── state/                    ← personal, gitignored: pending operations, handoff
+## What you need
+
+| what | why | how |
+|---|---|---|
+| A Mac with Touch ID (Apple silicon, or Intel with a T2 chip) | your key lives in the Secure Enclave | — |
+| Xcode Command Line Tools | builds the small signing tool once | `xcode-select --install` |
+| Claude Code | runs the hooks | — |
+| Ollama with `bge-m3` (optional) | search by meaning, not only by exact words | `brew install ollama && ollama pull bge-m3` |
+
+## Set up
+
+```sh
+git clone <this repo> genius-ai
+cd genius-ai
+bin/genius init
 ```
 
-1. **SessionStart hook** reads `genius.config.json` and injects the persona and one mode:
-   - **ONBOARDING** — the config is empty or incomplete. Claude leads you through the setup step by step.
-   - **MONITORING** — the config is full. Claude reports the snapshot (problems first), checks every service, and lists what needs your attention.
-2. **Every reply** ends with one status line per project (`bin/status --line`) and one 🔊 line — the short spoken essence.
-3. **Voice hooks**: the Stop hook speaks the 🔊 line; the PreToolUse hook speaks important work statuses; the UserPromptSubmit hook catches «sound on» / «sound off».
+Run `init` in a terminal: it asks questions. It goes through four steps, and each can be done again later:
 
-### Product and personal data
+| step | what it asks | again later |
+|---|---|---|
+| Knowledge base | nothing: it makes a new, empty base and a new key. It never replaces a base that exists | — |
+| Voice | voice or text only; the language and the voice, female or male; dictation with F5 | `bin/genius voice` |
+| Style | the manner of the replies: Claude Code's own, or a style of this repo | `bin/genius style` |
+| Projects | the folder where your repos are, and which of them to attach | `bin/genius project …` |
 
-The repository holds only instructions, scripts, and templates. Your data never goes into it.
+Then start Claude Code in this folder. The hooks load when a session starts.
 
-| product (in git) | personal (gitignored, created on your Mac) |
-|---|---|
-| `AGENTS.md`, `CLAUDE.md`, `.claude/`, `bin/`, `persona/`, `voice/bin`, `voice/lib`, `voice/sounds`, `voice/*.json`, `projects/_template/` | `genius.config.json`, `projects/<name>/`, `state/`, `backup/`, `voice/.venv`, `voice/models`, `voice/run`, `voice/build`, `voice/tools` |
+## Important actions
 
-The config is bound to its folder and Mac. If you copy or move the folder, Claude asks one question: continue with this config, or start fresh.
+Some actions an agent must not take on its own word: a merge, a push, a release, a command on another computer,
+a delete of data, a change in a cloud account. The tool has no opinion about them. A hook only recognises that
+an agent is about to do one, in which project and to which target. Then one of two things decides:
 
-## Requirements
+1. **your signed decision** about exactly that action, if you gave one;
+2. **you, at that moment**: Claude Code stops and asks.
 
-| what | needed for |
-|---|---|
-| macOS | everything (the voice uses macOS audio, launchd, and a Swift key listener) |
-| [Claude Code](https://claude.com/claude-code) | everything |
-| Xcode Command Line Tools (`xcode-select --install`) | the voice |
-| `gh` CLI, logged in | GitHub checks (PRs, CI runs) |
-| `ffmpeg` (`brew install ffmpeg`) | dictation (F5) only |
-| Vercel CLI / MCP, RunPod MCP | only if you use these services |
+After a clone there are no decisions, so every important action asks. Decisions grow as you give them:
 
-Voice download: about 2.4 GB for both languages, plus about 1.6 GB for dictation. Models are public (Hugging Face); no account or token is needed. `voice/bin/doctor` tells you if your Mac has enough RAM and disk.
+```
+/gate allow push my-app feature/*           agents may push feature branches of my-app
+/gate allow merge my-app develop            …and merge into its develop
+/gate deny  push  *      main               nobody pushes to main, in any project
+/gate ask   remote my-app prod.example.com  ask me every time, on purpose
+/gate deny  data-delete * * -- never from an agent
+/gate list
+/gate drop  push my-app feature/*
+```
 
-## Setup
+Each `/gate` is confirmed with Touch ID and stored as a signed record, like `/know`. An agent cannot make one.
 
-1. Clone the repository:
+| kind | what it is | target |
+|---|---|---|
+| `merge` | a pull request is merged | the branch it lands on |
+| `push` | commits or a deletion go to a remote | the remote branch |
+| `release` | something is published or deployed | `workflow:<name>`, `npm-publish`, `gh-release`, `vercel` |
+| `remote` | a command or files go to another computer (ssh, scp, rsync) | the host |
+| `data-delete` | stored data is destroyed | `docker-volumes`, `database`, `github-repo` |
+| `cloud-write` | a cloud account is changed | `aws:<service>`, `kubectl`, `gcloud`, … |
+| `secret` | a secret is read out | `aws:<service>` |
+| `ticket-write` | an issue, a ticket or a review is changed | `github:<owner/repo>`, `jira:<host>` |
+| `external-write` | data is sent to a service on the internet | the host |
+| `install` | a program is installed, updated or removed on this Mac | `brew`, `npm-global`, `curl-pipe`, … |
 
-   ```sh
-   git clone <repo-url> genius-ai
-   cd genius-ai
-   ```
+How a decision is found: by its exact key — kind, project, target — never by similarity of words. A decision that
+names the project beats `*`; an exact target beats a pattern, a pattern beats `*`; between equals, deny wins.
 
-2. Start a session:
+What the gate does not promise:
 
-   ```sh
-   bin/genius        # or: claude
-   ```
+- `allow` only makes the gate step aside. Claude Code's own permission rules still apply.
+- When the gate cannot read a target for sure (`git push --all`, a target inside `$( … )`), it asks, even if you
+  allowed that kind for every target.
+- It reads the shell commands of Claude Code sessions. It does not see a merge clicked on a website, a script
+  file that pushes from inside, or an agent of another program.
+- Without the lock it works in sessions started in this folder. `sudo bin/kb-lock install` makes it work in
+  every Claude Code session on this Mac, and puts its code out of an agent's reach.
 
-3. Answer the Claude Code prompts:
-   - «Do you trust this folder?» → **Yes, I trust this folder**.
-   - Permission for the setup scripts (`voice/bin/doctor`, `voice/bin/install`, `voice/bin/speak`, `afplay voice/sounds/…`) → **Yes, and don't ask again**. These are the project's own scripts; they delete nothing and send nothing anywhere.
-
-4. Follow the onboarding. Claude asks one question at a time and shows the progress:
-
-   | step | what happens |
-   |---|---|
-   | 1 · Start | `voice/bin/doctor` checks the Mac. You choose: voice and text, or text only. |
-   | 2 · Voice | Claude installs the models into `voice/`, plays four voice samples (uk/en × female/male), and you pick one. |
-   | 3 · Persona | Language and gender (text-only mode), then the tone and its dials (humor, directness, detail). |
-   | 4 · Projects | You name the folders to look in. Claude lists what it finds; you pick the projects. Claude studies each one itself and writes its rules. |
-   | 5 · Services | Claude detects GitHub accounts, remotes, Vercel, RunPod, and prod URLs itself. You only remove what you do not need. |
-   | 6 · Finish | Read-only prod access per project, an optional private backup, and a final review of the config. |
-
-5. After onboarding, each new session starts in MONITORING mode.
-
-New hooks and settings work from the next session.
-
-## Daily use
-
-| command | what it does |
-|---|---|
-| `bin/genius` | start a session; Claude speaks first |
-| `bin/status` | live state of all projects, problems first |
-| `bin/status --line` | one line per project |
-| `bin/status --json` | machine-readable state |
-| `bin/heavy <who> -- <command>` | one heavy run at a time; the Herdr panel shows the queue |
-| `bin/genius focus "<focus>" "<step>" …` | the focus of the day on top of the Herdr panel |
-| `bin/genius hold <name\|tag> [why]` · `unhold` | «take nothing new» for a project |
-| `bin/genius save <folder>` | pack your personal data into a private archive outside genius-ai |
-| `bin/genius restore <archive>` | unpack a save into a clean install and bind it to this Mac |
-| `bin/genius new` | start fresh; the old personal data moves to `backup/<date>/` (nothing is deleted) |
-| `bin/genius adopt` | bind a moved or copied config to this folder and Mac |
-| `bin/genius where` | show where the config was made and where it runs now |
-
-In the session, talk normally:
-
-- «Work with `<project>`» — Claude reads the project rules and the current state.
-- «Where do we go next?» — Claude gives a verdict: go on, blocked (and why), or one exact question.
-- «See you tomorrow» — Claude writes `state/handoff.md`; the next session starts from it.
-- «Change the tone to business», «more jokes», «shorter» — the tone changes at once.
-
-### Add a project later
-
-Ask Claude to connect a project. A project is connected only when all of this is done:
-
-1. `{ "name", "path" }` in `genius.config.json` → `projects`.
-2. Tag, spoken name, and priority in `projects/<name>/project.json`.
-3. Summary, rules, release procedure, and «Where to dive» in `projects/<name>/AGENTS.md`.
-4. Its prod URLs in `genius.config.json` → `services`.
-5. Read-only prod access, if it has a prod.
-6. Operations already in progress in `state/operations.json`.
-7. `bin/status` shows the project with its tag, and its URLs pass.
+`bin/genius gate test "<command>"` shows what the gate would say about a command, and runs nothing.
 
 ## Voice
 
-Everything for the voice lives in `voice/`. Nothing is installed globally: no `~/.local`, no `~/Library/LaunchAgents`.
+Optional, and off until you choose it. Everything runs on your Mac: no cloud, no account.
 
-| engine | language | use |
+Before anything is downloaded, the setup shows what this Mac has and what each part costs, and asks for a «yes»:
+
+| part | download | memory while it works |
 |---|---|---|
-| StyleTTS2 | Ukrainian | spoken replies |
-| Kokoro | English | spoken replies |
-| Whisper large-v3-turbo | any | dictation (F5) |
+| spoken replies, Ukrainian (StyleTTS2) | ≈ 2 GB with the environment | ≈ 1.5 GB |
+| spoken replies, English (Kokoro) | ≈ 1.3 GB with the environment | ≈ 0.7 GB |
+| dictation with F5 (Whisper large-v3-turbo, Apple silicon only) | ≈ 1.5 GB | ≈ 2 GB |
 
-| command | what it does |
+The numbers on your Mac can be smaller: a model that is already in the Hugging Face cache is not downloaded again.
+When the disk or the memory is not enough, the setup says so and stays with text only.
+
+- You hear four samples (Ukrainian and English, female and male) and choose one. The choice also sets the
+  language of the replies and the grammatical gender the agent uses for itself.
+- With the voice on, the agent ends each reply with a short line that starts with 🔊. Only that line is spoken.
+- In Claude Code, the message `sound off` or `sound on` (also «вимкни звук», «увімкни звук») switches it.
+- Dictation: F5 records your speech and pastes the text at the cursor. macOS asks for four permissions
+  (Microphone, Accessibility, Automation, and Full Disk Access when the repo is under ~/Desktop, ~/Documents
+  or ~/Downloads). `voice/bin/doctor --dictation` shows each one with its fix; `voice/bin/dictate-test` is a safe self-test.
+  Dictation also needs `ffmpeg` (`brew install ffmpeg`).
+
+`voice/bin/doctor` shows the state at any time and changes nothing.
+
+## Style
+
+The repo ships output styles in `.claude/output-styles/`. One is there now:
+
+- **Chuvak** — a blunt, sarcastic partner. Ukrainian, with strong language. Choose it only if you want that.
+
+`bin/genius style` asks which one you want; `bin/genius style Chuvak` and `bin/genius style default` set it directly.
+The choice is stored in `.claude/settings.local.json` (yours, not in git) and works from the next session.
+
+## Your projects
+
+The tool knows only the projects you attach. After a clone the list is empty.
+
+```sh
+bin/genius project list                    # what is attached
+bin/genius project scan ~/code             # the git repos in a folder that are not attached yet
+bin/genius project add ~/code/my-app       # attach one (--name <name> to call it differently)
+bin/genius project remove my-app           # detach; the folder itself is not touched
+bin/genius project space my-app            # with Herdr: open a space for it, in the background
+```
+
+With Herdr installed (`herdr-app`), a project can have its own space: the space that carries the
+project's name. `project space` never opens a second one, and `project list` shows which projects have theirs.
+Herdr is optional; without it everything else works the same.
+
+The list is the file `genius.config.json` in this folder: a name and a path for each project, nothing else.
+It is yours and it is not in git.
+
+A record of the knowledge base can belong to one attached project:
+
+```
+/know my-app: tests run single-threaded
+```
+
+With the lock installed (below), a session started inside that project's folder gets its records first.
+
+## Use
+
+Write a rule. Type it in Claude Code, in your own words:
+
+```
+/know never merge into main during working hours
+```
+
+A Touch ID window shows the text. You confirm; the record is saved exactly as you typed it. No model rewrites it.
+
+```
+/know decision we release on Thursdays          a kind: rule (default), decision or fact
+```
+
+From then on you do nothing. The hooks search the base by themselves:
+
+| when | what is searched |
 |---|---|
-| `voice/bin/doctor` | what this Mac has and what is missing; changes nothing |
-| `voice/bin/install --lang all` | install the environment and models into `voice/` |
-| `voice/bin/speak "text"` | say a text |
-| `voice/bin/speak on \| off` | spoken replies on / off |
-| `voice/bin/speak voice female \| male` | switch the voice gender |
-| `voice/bin/speak test` | say a test line in each language |
-| `voice/bin/dictate-setup start \| stop \| status` | the F5 listener |
+| you send a request | the request |
+| the agent takes a step | what the agent is doing |
+| the agent ends its turn with a question | the question; when the base answers it, the agent goes on |
 
-- Type or say «sound on» / «sound off» (or «увімкни звук» / «вимкни звук») to toggle speech.
-- **F5** (🎤) starts dictation; F5 again stops it. The text goes into the focused window.
-- **⌃⇧5** toggles a screen recording with the microphone (saved to `~/Movies`).
-- After a reboot, F5 works again once you open Claude in this folder.
-- Dictation settings (env): `DICTATE_PAUSE`, `DICTATE_WAIT`, `DICTATE_MAX`, `DICTATE_IDLE`, `DICTATE_SEND`, `DICTATE_LANGS`.
+A record is given to a session once. A weak match gives nothing: the hooks prefer silence to a wrong hint.
+A «?» inside a quotation, code or a table of the agent's reply is not taken for a question to you.
 
-## Rules for agents
+In a terminal:
 
-All agent rules are in [`AGENTS.md`](AGENTS.md). Write new rules there, not in `CLAUDE.md`.
-Project rules go to `projects/<name>/AGENTS.md`.
+```sh
+bin/genius know list                  # every record, with its id
+bin/genius know search "release"      # search the base
+bin/genius know probe "<a request>"   # the scores a hook sees for this text, and which records pass its gate
+bin/genius know stats                 # counts, signature, search by meaning on or off
+bin/genius know drop <id>             # remove a record (Touch ID)
+bin/genius know reembed               # after you install Ollama: give the old records a vector
+```
+
+## Skills
+
+The repo ships skills in `.claude/skills/`. Each one shows its rules with a bad and a good example, so that
+weaker models can follow it too.
+
+| skill | what it does |
+|---|---|
+| `/setup` | leads you through the first setup or one step of it, checks the result, and fixes what failed |
+| `/projects` | attaches and detaches projects, and opens a Herdr space for one |
+| `/layout` | says where the tool keeps its code, your settings and your data, and what an agent may touch |
+| `/review` | shows work for your eye — a Lavish page you can comment on, or the live URL — and takes your comments straight back into the task |
+| `/check` | reads `bin/genius check`, tells you the one thing that is broken, and gets it fixed |
+| `/diagnose` | finds the real cause of a failure before anything is changed: ten steps, each with a bad and a good example |
+| `/day close` | ends the day: brings the work to a safe stop, frees the computer, writes the handoff `state/handoff.md` |
+| `/day open` | starts a day: reads the handoff, checks every item against the live state, gives a short brief |
+| `/day me` | walks you through what waits for you, one question at a time, each with its options and a recommendation |
+
+You can also just say it: «stop for today», «where did I leave off», «what waits for me».
+A handoff and a brief always have the same four sections: Needs you · Done · Running · Next.
+
+## Where your data is
+
+| what | where |
+|---|---|
+| the records, the key, the signed list | `~/Library/Application Support/genius-ai-pro/kb` |
+| the list of attached projects; your language, voice and gender | `genius.config.json` in this folder (not in git) |
+| your style | `.claude/settings.local.json` in this folder (not in git) |
+| the voice models and their environment | `voice/models`, `voice/.venv`, `voice/tools` in this folder (not in git) |
+| which records each session already got | `state/` in this folder (not in git) |
+
+Nothing of yours is in the repo, and nothing leaves your Mac. Embeddings are made by the local Ollama.
+
+## Why an agent cannot write
+
+- A record counts only when its hash is in a list that your key signed. A row written straight into the
+  database is not in the list: no hook shows it, and your next write removes it.
+- The key signs only after Touch ID (or your Mac password). No script can sign for you.
+- A guard hook refuses an agent's call that would add or drop a record, run the signing tool, or touch the
+  folder of the base. `init`, `/know` and `drop` are your own acts.
+
+### The lock (optional, stronger)
+
+Without the lock, the checking code is in this folder, and a process of your user can change it.
+
+```sh
+sudo bin/kb-lock install     # read the file first: it runs as root
+bin/kb-lock status
+sudo bin/kb-lock uninstall
+```
+
+`install` copies the checking code, your public key and the signing tool to a folder that only root can change,
+and adds the hooks to the system settings of Claude Code. Then the hooks run in every Claude Code session on
+this Mac, in any folder, and no session can remove them. Run `install` again after you update the code.
+
+## Start over
+
+Your base is the folder `~/Library/Application Support/genius-ai-pro/kb`. To start with an empty one, move that
+folder away yourself, then run `bin/genius know init`. With the lock installed, run `sudo bin/kb-lock uninstall`
+first. No command of this tool deletes a base.
+
+## When something is wrong
+
+Run `bin/genius check`. It reads everything the tool needs — the knowledge base, the hooks, your projects and
+their GitHub access, Herdr, the agent programs, the voice — and prints one line per fact, each problem with its
+fix. It changes nothing.
+
+| you see | do |
+|---|---|
+| `there is no base yet` | `bin/genius init` |
+| `/know` answers nothing | the hooks are not loaded: start a new Claude Code session in this folder |
+| `not written: the owner did not confirm` | the Touch ID window was closed or timed out: send `/know …` again |
+| `signature: BROKEN` | the signed list was changed outside this tool: nothing is served and nothing is written. Put back `manifest.json` and `manifest.sig` from your backup, or start over |
+| `vectors: off` | install Ollama and the model (the table at the top), then `bin/genius know reembed` |

@@ -41,8 +41,8 @@ def is_uk(text):
 
 
 def spoken_names():
-    """The «spoken» names of the projects (genius-ai/projects/<name>/project.json)."""
-    root = os.path.join(os.path.dirname(os.path.dirname(LIB)), "projects")
+    """The «spoken» names of the projects (data/projects/<name>/project.json)."""
+    root = os.path.join(os.path.dirname(os.path.dirname(LIB)), "data", "projects")
     names = []
     for name in os.listdir(root) if os.path.isdir(root) else []:
         try:
@@ -89,7 +89,7 @@ def main():
     if not text:
         return
     # more than one project: routine steps are spam. Speak only an important background event:
-    # a Bash/Agent description that starts with a project's spoken name, «Сайт: CI зелений» (AGENTS.md)
+    # a Bash/Agent description that starts with a project's spoken name, «Shop: CI is green»
     if len(voice_config._read(voice_config.USER_CONFIG).get("projects") or []) > 1 \
             and not important(text):
         return

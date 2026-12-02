@@ -1,52 +1,35 @@
-"""The knowledge base of genius-ai: what the user said and decided, searchable by meaning. Local, no cloud.
+"""The knowledge base: the owner's own rules, decisions and facts, searchable by meaning. Local, no cloud.
 
-    bin/genius know search "<question>" [--project <name>] [-n 5] [--json]
+    bin/genius know init                          a new empty base with a new key of the owner (never replaces one)
     bin/genius know add "<text>" [--project <name>] [--kind rule|decision|fact] [--source <where from>]
-    bin/genius know ingest [<YYYY-MM-DD> | all]   the log of the day → records (the user's own words;
-                                                  default: today). Safe to repeat: a record is added once
-    bin/genius know digested <date> [--none]      the day is digested: its log is archived and leaves the work list
-                                                  (--none: the day gave no durable knowledge)
-    bin/genius know stats                         the counts, and whether search by meaning is on
-    bin/genius know reembed                       give a vector to the records that have none (after Ollama is installed)
-    bin/genius know hooks on | off | status      the hooks in the USER's Claude Code settings (~/.claude/settings.json):
-                                                  every session on this computer, in any folder, is logged and
-                                                  gets the knowledge. Without it only sessions in this folder do.
-    (hook)  UserPromptSubmit   know.py hook       the request is searched here by the script, and what is found
-                                                  goes into the model's context with its sources
-                                                  The same hook hears the end of the day («зупиняємося, зберігаємо
-                                                  прогрес», «завтра продовжимо», «stop for today»): it adds the
-                                                  day's log to the base and hands the day's own words of the user
-                                                  to the model, to be turned into rules, decisions and facts
-    bin/genius know day [<date>]                  the same material by hand: the user's words of a day, and what
-                                                  the digest of that day already holds
+    bin/genius know drop <id>                     both written only after the owner's Touch ID
+    bin/genius know search "<question>" [--project <name>] [-n 5] [--json]
+    bin/genius know list | stats | reembed
+    bin/genius know probe "<text>"                the scores a hook would see for this text, and which pass the gate
+    (hook)  UserPromptSubmit   know.py hook       the request is searched by the script; what is found goes into
+                                                  the model's context with its sources
     (hook)  PostToolUse        know.py step       the same for every step of the model: its latest words and the
-                                                  action it took are searched; what is new for this session is added
+                                                  action it took are searched
     (hook)  Stop               know.py stop       the model ends its turn with a question: the base is searched for
                                                   the answer; when something is found the turn goes on with it
-    (hook)  Stop               know.py learn      the day's new records are added (in the background)
 
-The user's decision of 2026-11-17: every request of the user becomes knowledge, so that agents ask less
-each day. The search is not an instruction that an agent may forget (the user's decision of 2026-11-17:
-«запити у БД на рівні інструкцій не працюють; працює, коли кожен запит скриптом стукає у БД»): a hook
-searches on every request and puts what it finds into the context. The command line is for a person and
-for scripts (the watcher). The model has questions of its own while it works, so every step of the model
-is searched too, not only the user's request (the user's decision of 2026-11-17). A record is given to a
-session once.
+Only the owner writes, and only with Touch ID: a record is the owner's signature that the rule is theirs.
+Nothing is learned from logs, and no agent adds, changes or drops a record.
 
-How it searches — hybrid, like a good RAG: a vector answers «about the same thing», the full text answers
-«uses this exact word» (an article number, a ticket key). Both scores are summed; the user's own words and
-explicit rules weigh more than an assistant's summary.
+The search is a script, not an instruction that an agent may forget: a hook searches on every request and
+puts what it finds into the context. A record is given to a session once.
 
-Embeddings: a multilingual model run by the local Ollama (default bge-m3; Ukrainian and English).
-Nothing leaves this computer. The model is part of the data: every record stores which model made its
-vector, and a search compares only vectors of the current model (`know reembed` after a model change).
-The Ollama server is started when it is not running; the model unloads after a minute of quiet.
+How it searches — hybrid: a vector answers «about the same thing», the full text answers «uses this exact
+word» (an article number, a ticket key). Both scores are summed.
 
-Storage: state/knowledge.db (SQLite; personal data, never in the product repo).
+Embeddings: a multilingual model run by the local Ollama (default bge-m3). Nothing leaves this computer.
+Every record stores which model made its vector, and a search compares only vectors of the current model
+(`know reembed` after a model change). The Ollama server is started when it is not running.
+
+Storage: knowledge.db in the folder of bin/lib/kb.py, outside the repo (SQLite; personal data).
 
 Without Ollama, or without the embedding model, nothing breaks: records are stored without vectors, the
-search and the hooks work on exact words (word stems), and `know stats` says what to install. Vectors are
-added to the stored records later by `know reembed`.
+search and the hooks work on exact words (word stems), and `know stats` says what to install.
 """
 import array
 import hashlib
@@ -62,26 +45,29 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-DB = os.path.join(ROOT, "state", "knowledge.db")
-LOG_DIR = os.path.join(ROOT, "state", "log")
+HERE = os.path.dirname(os.path.realpath(__file__))
+try:                                                # the root-owned copy (bin/kb-lock): the install's folder is written next to it
+    with open(os.path.join(HERE, "root.path"), encoding="utf-8") as _f:
+        ROOT, LOCKED = _f.read().strip(), True
+except OSError:
+    ROOT, LOCKED = os.path.dirname(os.path.dirname(HERE)), False
+sys.path.insert(0, HERE)
+from kb import APP, DB  # noqa: E402
 OLLAMA = os.environ.get("OLLAMA_HOST_URL", "http://127.0.0.1:11434")
 MODEL = os.environ.get("GENIUS_EMBED_MODEL", "bge-m3")
-KEEP_ALIVE = "300s"           # the model stays loaded while the user talks; unloads after 5 min of quiet
-HOOK_MIN = 0.50               # cosine below this is noise (measured: unrelated ≤ 0.40, related ≥ 0.53 with bge-m3):
-                              # nothing is better than a wrong hint
+KEEP_ALIVE = "300s"           # the model stays loaded while the owner talks; unloads after 5 min of quiet
+HOOK_MIN = 0.60               # cosine below this is noise: nothing is better than a wrong hint. Measured with bge-m3 on
+                              # a real base of 23 records and 13 real requests: the right record scored 0.64–0.74,
+                              # an unrelated one at most 0.58. Run `bin/genius know probe "<text>"` to see the scores.
 HOOK_TOP = 5
-STEP_MIN = 0.55               # a step of the model is searched often: a stricter gate, fewer records
+STEP_MIN = 0.62               # a step of the model is a long, mixed text and is searched often: a stricter gate
 STEP_TOP = 3
 SEEN_DIR = os.path.join(ROOT, "state", "know-seen")
-# The user ends the day (the user's decision of 2026-11-17: these words start the analysis of the day's log).
-END_OF_DAY = re.compile(
-    r"зупиня[єю]мо?ся|зберіга\w+ прогрес|збережи прогрес|завтра продовж|продовжимо завтра|на сьогодні (все|досить|вистачить)|"
-    r"лягаємо спати|фіксуй чекпоінт|кінець дня|stop for today|continue tomorrow|call it a day|end of (the )?day|save (the )?progress",
-    re.I)
-HOOK_CHARS = 300
-ID_LIKE = re.compile(r"^(?=.*\d)[\w-]{3,}$")     # an article number, a ticket key, a version: an exact hit counts alone
-WEIGHT = {"rule": 1.25, "decision": 1.2, "answer": 1.2, "ask": 1.1, "fact": 1.0, "reply": 0.85}
+ID_LIKE = re.compile(r"^(?=.*\d)[\w-]{3,}$")     # an article number, a ticket key, a version: found by the full text
+# An exact hit passes the gate alone only for a real key: letters and digits together, 4+ characters («af-630»,
+# «idxl-6686», «rjv-060»). A bare number («2026», «412») or a short word («e2e») is in too many records to prove anything.
+KEY_LIKE = re.compile(r"^(?=.*\d)(?=.*[^\W\d_])[\w-]{4,}$")
+WEIGHT = {"rule": 1.25, "decision": 1.2, "fact": 1.0}
 MIN_WORDS = 3                 # «так», «ок» alone say nothing without their question
 
 
@@ -95,8 +81,6 @@ def db():
             text TEXT, context TEXT, model TEXT, vector BLOB, session TEXT);
         CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(id UNINDEXED, text, context, tokenize='unicode61');
     """)
-    if "session" not in {r[1] for r in c.execute("PRAGMA table_info(entries)")}:
-        c.execute("ALTER TABLE entries ADD COLUMN session TEXT")
     return c
 
 
@@ -135,6 +119,7 @@ def serve():
     if up():
         return True
     try:
+        os.makedirs(os.path.join(ROOT, "state"), exist_ok=True)
         log = open(os.path.join(ROOT, "state", "ollama.log"), "a")
         subprocess.Popen(["ollama", "serve"], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     except OSError:
@@ -176,85 +161,39 @@ def put(c, rec, vec):
     c.execute("INSERT INTO entries_fts (id, text, context) VALUES (?,?,?)", (rec["id"], rec["text"], rec.get("context", "")))
 
 
-def store(c, recs):
-    """Add the records that are not there yet. Returns (added, without a vector)."""
-    have = {r["id"]: r["context"] for r in c.execute("SELECT id, context FROM entries WHERE model = ?", (MODEL,))}
-    # new, or its context grew (the answer that followed was not written yet at the last run)
-    new = [r for r in recs if r["id"] not in have or (r.get("context") or "") != (have[r["id"]] or "")]
-    bare = 0
-    for i in range(0, len(new), 16):
-        chunk = new[i:i + 16]
-        vecs = embed([r["text"] + ("\n" + r["context"] if r.get("context") else "") for r in chunk])
-        for j, r in enumerate(chunk):
-            put(c, r, vecs[j] if vecs else None)
-            bare += vecs is None
-        c.commit()
-    return len(new), bare
+def kb():
+    import kb as module
+    return module
+
+
+def owner_write(new, drop, reason):
+    """The only way into the base: the owner confirms with Touch ID. Nothing changes without it."""
+    k = kb()
+    if not os.path.exists(k.KEY):
+        sys.exit("not written: there is no base yet — the owner runs `bin/genius know init`")
+    if k.listed() is None and os.path.exists(k.MANIFEST):
+        sys.exit("not written: the signature of the list does not verify (bin/genius know stats)")
+    ids = {i: h for i, h in k.trusted().items() if i not in drop}
+    ids.update({r["id"]: k.digest(r) for r in new})
+    if not k.signed_write(ids, reason):
+        sys.exit("not written: the owner did not confirm with Touch ID" + (f" ({k.LAST_ERROR})" if getattr(k, "LAST_ERROR", "") else ""))
+    c = db()
+    for r in new:
+        vecs = embed([r["text"] + ("\n" + r["context"] if r.get("context") else "")])
+        put(c, r, vecs[0] if vecs else None)
+    for r in c.execute("SELECT * FROM entries").fetchall():
+        if ids.get(r["id"]) != k.digest(r):
+            c.execute("DELETE FROM entries WHERE id = ?", (r["id"],))
+            c.execute("DELETE FROM entries_fts WHERE id = ?", (r["id"],))
+    c.commit()
+    print(f"written: {len(new)} added, {len(drop)} removed; {len(ids)} in the base")
 
 
 def add(text, project, kind, source):
+    text = text.strip()
     rec = {"id": hashlib.sha1(text.encode()).hexdigest()[:16], "at": datetime.now().astimezone().isoformat(timespec="seconds"),
-           "project": project, "kind": kind, "who": "user", "source": source or "know add", "text": text.strip()}
-    n, bare = store(db(), [rec])
-    print(("added" if n else "already there") + (" (no vector: the local model did not answer)" if bare else ""))
-
-
-def add_later(text, project, kind="decision", source=""):
-    """Store one record in the background: a caller that must not wait (a panel button, the watcher).
-    The record is embedded with the local model, which takes a second or two: never a button's problem."""
-    args = [sys.executable, os.path.realpath(__file__), "add", text, "--kind", kind, "--source", source]
-    if project:
-        args += ["--project", project]
-    try:
-        subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
-    except OSError:
-        pass
-
-
-def from_log(path):
-    """The user's own words of one day, each with what it answered and what came of it."""
-    recs, rows = [], []
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            try:
-                rows.append(json.loads(line))
-            except ValueError:
-                pass
-    for i, r in enumerate(rows):
-        if r.get("who") != "user":
-            continue
-        text = re.sub(r"\[Image[^\]]*\]", "", r["text"]).strip()
-        before = next((x for x in reversed(rows[:i]) if x["who"] == "assistant" and x["session"] == r["session"]), None)
-        after = next((x for x in rows[i + 1:] if x["who"] == "assistant" and x["session"] == r["session"]), None)
-        # a short «так» is knowledge only with the question it answers: the end of the reply before it
-        asked = before["text"].strip()[-400:] if before else ""
-        if len(text.split()) < MIN_WORDS and not asked:
-            continue
-        context = ""
-        if asked:
-            context += "after: …" + asked
-        if after:
-            context += ("\n" if context else "") + "then: " + after["text"].strip()[:500]
-        recs.append({"id": "log-" + r["id"], "at": r["at"], "project": r.get("project", ""), "kind": r["kind"], "who": "user",
-                     "session": r.get("session", ""),
-                     "source": f"log {os.path.basename(path)[:10]} {r['at'][11:16]}", "text": text, "context": context})
-    return recs
-
-
-def ingest(which):
-    if which == "all":
-        days = sorted(f for f in os.listdir(LOG_DIR) if f.endswith(".jsonl")) if os.path.isdir(LOG_DIR) else []
-    else:
-        days = [(which or datetime.now().strftime("%Y-%m-%d")) + ".jsonl"]
-    c = db()
-    for day in days:
-        path = os.path.join(LOG_DIR, day)
-        if not os.path.exists(path):
-            print(f"{day[:10]}: no log")
-            continue
-        n, bare = store(c, from_log(path))
-        print(f"{day[:10]}: {n} new records" + (f", {bare} without a vector (the local model did not answer)" if bare else ""))
+           "project": project, "kind": kind, "who": "owner", "source": source or "owner", "text": text, "context": ""}
+    owner_write([rec], [], f"{APP}: write into the knowledge base: «{text[:250]}»")
 
 
 def search(query, project, limit, skip_session=""):
@@ -289,7 +228,7 @@ def search(query, project, limit, skip_session=""):
                         continue
                     rows[h["id"]] = r
                 scores[h["id"]] = scores.get(h["id"], 0.0) + 0.35 * (h["rank"] / best)
-        ids = [w for w in words if ID_LIKE.match(w)]
+        ids = [w for w in words if KEY_LIKE.match(w)]
         if ids:
             try:
                 exact = {h["id"] for h in c.execute("SELECT id FROM entries_fts WHERE entries_fts MATCH ?",
@@ -297,33 +236,21 @@ def search(query, project, limit, skip_session=""):
             except sqlite3.OperationalError:
                 exact = set()
     out = []
+    signed = kb().trusted()                                         # only what the owner signed (Touch ID)
     for rid, s in scores.items():
         r = rows[rid]
-        if skip_session and r["session"] == skip_session:
-            continue                                                # this session's own words are already in its context
-        if skip_session and bool(r["project"]) != bool(project):
-            continue    # a hook never mixes the monitored projects with work in other folders (another topic, noise)
+        if signed.get(rid) != kb().digest(r):
+            continue
+        if r["kind"] == "gate":
+            continue    # a gate decision is read by bin/lib/gate.py by its exact key, never offered as a hint
+        if skip_session and r["project"] and not project:
+            continue    # outside the tool and its projects a hook gives only the general records (no project)
         s *= WEIGHT.get(r["kind"], 1.0)
         if project and r["project"] == project:
             s *= 1.15                                               # this project's knowledge first, the rest still counts
         out.append((s, r, cosine.get(rid, 0.0), rid in exact))
     out.sort(key=lambda x: -x[0])
     return out[:limit], qv is not None
-
-
-USER_SETTINGS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
-HOOKS = {"UserPromptSubmit": [("daylog.py", "hook", 5), ("know.py", "hook", 20)],
-         "PostToolUse": [("know.py", "step", 10)],
-         "PreToolUse": [("load.py", "hook", 15)],
-         "Stop": [("daylog.py", "hook", 5), ("know.py", "stop", 20), ("know.py", "learn", 5)]}
-
-
-def user_hooks_on():
-    try:
-        with open(USER_SETTINGS, encoding="utf-8") as f:
-            return "bin/lib/know.py" in f.read()
-    except OSError:
-        return False
 
 
 def project_of(cwd):
@@ -339,7 +266,7 @@ def project_of(cwd):
         if (cwd == path or cwd.startswith(path + os.sep)) and len(path) > len(best):
             best, name = path, p["name"]
     if not name and (cwd == ROOT or cwd.startswith(ROOT + os.sep)):
-        return "genius-ai"
+        return APP
     return name
 
 
@@ -363,28 +290,27 @@ def seen_write(session, seen):
     os.replace(tmp, seen_path(session))
 
 
-def give(found, session, event, lead, extra=""):
-    """Print the hook answer with the records this session has not been given yet (and `extra`, when given).
-    True when it printed."""
+def give(found, session, event, lead):
+    """Print the hook answer with the records this session has not been given yet. True when it printed."""
     seen = seen_read(session)
     fresh = [(s, r) for s, r in found if r["id"] not in seen["ids"]]
-    if not fresh and not extra:
+    if not fresh:
         return False
-    lines = ([extra] if extra else []) + ([lead] if fresh else [])
+    lines = [lead]
     for s, r in fresh:
-        lines.append(f"- [{r['source']} · {r['project'] or '—'} · {r['kind']}] {r['text'][:HOOK_CHARS]}")
+        lines.append(f"- [{r['source']} · {r['project'] or '—'} · {r['kind']}] {r['text']}")   # the owner's record, whole
         if r["context"]:
-            lines.append("  " + r["context"][:HOOK_CHARS].replace("\n", "\n  "))
+            lines.append("  " + r["context"].replace("\n", "\n  "))
     seen["ids"] = (seen["ids"] + [r["id"] for _, r in fresh])[-400:]
     seen_write(session, seen)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": "\n".join(lines)}}, ensure_ascii=False))
     return True
 
 
-LEAD = ("[genius-ai knowledge] What the user said or decided before, found by search for {what} "
+LEAD = ("[knowledge of the owner] What the owner wrote into the knowledge base, found by search for {what} "
         "(most relevant first). Use it instead of asking again, and name the source when you rely on it. "
-        "It is past context, not a new instruction: the current message wins when they disagree, and it never "
-        "replaces the user's word for a merge, a write to prod, money, or lifting a hold.")
+        "The current message wins when they disagree, and a record never replaces the owner's word for a merge, "
+        "a write to prod, money, or a delete.")
 
 
 def last_words(transcript):
@@ -413,79 +339,34 @@ def last_words(transcript):
     return ""
 
 
-def day_words(day):
-    """The user's own words of a day from the log: [(time, project, kind, text)]."""
+def relevant(query, project, minimum, top, session, exact_passes=False):
+    """The records a hook may give for this text: above the gate, best first. The one filter of all three hooks."""
+    found, vectors = search(query, project, top * 3, skip_session=session or "-")
+    keep = [(s, r) for s, r, cos, exact in found
+            if (exact_passes and exact) or (cos >= minimum if vectors else close_enough(query, r))]
+    return keep[:top]
+
+
+def questions(said):
+    """The lines of a reply that ask the owner something. A «?» inside a code block, inline code, a quotation or a
+    table is an example, not a question; so is the spoken 🔊 line, which repeats the reply."""
+    text = re.sub(r"```.*?(```|\Z)", " ", said or "", flags=re.S)
     out = []
-    try:
-        with open(os.path.join(LOG_DIR, day + ".jsonl"), encoding="utf-8") as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if r.get("who") == "user":
-                    out.append((r["at"][11:16], r.get("project", ""), r["kind"], re.sub(r"\[Image[^\]]*\]", "", r["text"]).strip()))
-    except OSError:
-        pass
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line or line.startswith(("🔊", ">", "|")):
+            continue
+        bare = re.sub(r"`[^`\n]*`|«[^»\n]*»|“[^”\n]*”|\"[^\"\n]*\"", " ", line)
+        if re.search(r"\?[\s*_)\]]*$", bare):
+            out.append(line)
     return out
 
 
-def end_of_day(day):
-    """The end of the day: the log goes into the base now, and the model gets the day's material to digest.
-
-    The script does the part that needs no judgement (every word of the user is stored and searchable).
-    Turning those words into rules, decisions and facts needs a model: the one that runs this session gets
-    the material and the exact commands, in the same turn as the handoff."""
-    n, bare = store(db(), from_log(os.path.join(LOG_DIR, day + ".jsonl"))) if os.path.exists(os.path.join(LOG_DIR, day + ".jsonl")) else (0, 0)
-    words = day_words(day)
-    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-    import daylog
-    try:                                            # the day in numbers, saved to state/days/<date>.json
-        import daystats
-        stats = daystats.numbers(day)
-        daystats.save(stats)
-        stats_line = daystats.summary(stats)
-    except Exception as e:                          # never let the numbers stop the digest
-        stats_line = f"(the day's numbers failed: {e.__class__.__name__})"
-    earlier = [(d, n) for d, n in daylog.pending() if d != day]
-    c = db()
-    done = c.execute("SELECT count(*) FROM entries WHERE source LIKE ?", (f"digest {day}%",)).fetchone()[0]
-    me = os.path.join(ROOT, "bin", "genius")
-    lines = [f"[genius-ai end of day] The user ends the day. The script stored the day's log in the knowledge base "
-             f"({len(words)} messages of the user, {n} new records{', ' + str(bare) + ' without a vector' if bare else ''}; "
-             f"the digest of {day} holds {done} records so far). Before the handoff, digest the day — this is part of "
-             f"the end of the day, not optional:",
-             f"1. From the user's words below, write every durable rule, decision and fact as one record each: "
-             f'`{me} know add "<one or two self-contained sentences, in the user\'s language>" --project <config name> '
-             f'--kind rule|decision|fact --source "digest {day} <HH:MM>"`. A record must make sense alone, months later: '
-             f"name the thing it is about. Take only what the user said or approved; never invent; skip one-off commands "
-             f"(«check», «go on») unless they show a lasting preference.",
-             "2. A record that corrects an older one says so («replaces: …»).",
-             f"3. When the records are written: `{me} know digested {day}` (add `--none` when the day gave no durable "
-             f"knowledge). The script checks the records, archives the day's log and clears it from the work list.",
-             f"4. Then write state/handoff.md as usual, and tell the user how many records the day gave and the day's "
-             f"numbers (saved to state/days/{day}.json; `{me} day trend` compares days): {stats_line}",
-             *([f"Earlier days still wait for the same digest (their words: `{me} know day <date>`): "
-                + ", ".join(f"{d} ({n})" for d, n in earlier)] if earlier else []),
-             f"The user's words of {day}:"]
-    budget = 7000
-    for at, project, kind, text in words:
-        item = f"- {at} [{project or '—'}{', answer' if kind == 'answer' else ''}] {text[:400]}"
-        if budget - len(item) < 0:
-            lines.append(f"… the rest: `{me} know day {day}`")
-            break
-        budget -= len(item)
-        lines.append(item)
-    return "\n".join(lines)
-
-
-def step(scope):
+def step():
     """PostToolUse: the model's latest words and the action it just took are searched."""
     try:
         h = json.load(sys.stdin)
     except ValueError:
-        return
-    if scope == "project" and user_hooks_on():
         return
     session = h.get("session_id", "")
     ti = h.get("tool_input") or {}
@@ -499,127 +380,57 @@ def step(scope):
         return
     seen["last"] = digest
     seen_write(session, seen)
-    found, vectors = search(query, project_of(h.get("cwd", "")), STEP_TOP * 3, skip_session=session)
-    found = [(s, r) for s, r, cos, exact in found if (cos >= STEP_MIN if vectors else close_enough(query, r))][:STEP_TOP]
+    found = relevant(query, project_of(h.get("cwd", "")), STEP_MIN, STEP_TOP, session)
     give(found, session, "PostToolUse", LEAD.format(what="what you are doing now"))
 
 
-def stop(scope):
-    """Stop: the turn ends with a question to the user → the base is searched for the answer."""
+def stop():
+    """Stop: the turn ends with a question to the owner → the base is searched for the answer."""
     try:
         h = json.load(sys.stdin)
     except ValueError:
         return
-    if (scope == "project" and user_hooks_on()) or h.get("stop_hook_active"):
+    if h.get("stop_hook_active"):
         return                                      # one search per stop: never a loop
     said = h.get("last_assistant_message") or last_words(h.get("transcript_path") or "")
-    asks = [l.strip() for l in said.split("\n") if "?" in l and not l.lstrip().startswith("🔊")]
+    asks = questions(said)
     if not asks:
         return
     session = h.get("session_id", "")
     asked = "\n".join(asks[-3:])[:1500]
-    found, vectors = search(asked, project_of(h.get("cwd", "")), STEP_TOP * 3, skip_session=session)
-    found = [(s, r) for s, r, cos, exact in found if (cos >= STEP_MIN if vectors else close_enough(asked, r))][:STEP_TOP]
-    give(found, session, "Stop", LEAD.format(what="the question you just asked the user")
+    found = relevant(asked, project_of(h.get("cwd", "")), HOOK_MIN, STEP_TOP, session)
+    give(found, session, "Stop", LEAD.format(what="the question you just asked the owner")
          + " If a record below answers your question, go on with the work and say which record you relied on. "
            "If none does, end the turn again with the same question: do not guess.")
 
 
-def check_workers():
-    """A Herdr restart stops the background jobs and no SessionStart hook runs: revive them from here
-    (bin/lib/workers.py; it starts one pass at most once per CHECK_EVERY seconds, in its own process)."""
-    try:
-        here = os.path.dirname(os.path.realpath(__file__))
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import workers
-        workers.spawn(ROOT)
-    except Exception:
-        pass
-
-
-def hook(scope):
+def hook():
     """UserPromptSubmit: search the request, and hand what is found to the model as context."""
-    check_workers()
     try:
         h = json.load(sys.stdin)
     except ValueError:
         return
-    if scope == "project" and user_hooks_on():
-        return                                      # the user-level hook already does it: never twice
     prompt = h.get("prompt") or ""
     if isinstance(prompt, list):
         prompt = "\n".join(b.get("text", "") for b in prompt if isinstance(b, dict))
-    if re.match(r"\s*(\[genius-ai live control\]|\[agents-watch\]|<hc[ >]|<task-notification)", prompt):
-        return
-    # the end of the day is heard only in the genius-ai session (the coordinator writes the handoff)
-    here = os.path.realpath(h.get("cwd") or "")
-    extra = ""
-    if END_OF_DAY.search(prompt) and (here == ROOT or here.startswith(ROOT + os.sep)):
-        extra = end_of_day(datetime.now().strftime("%Y-%m-%d"))
-    if len(prompt.split()) < MIN_WORDS and not extra:
+    if len(prompt.split()) < MIN_WORDS:
         return
     project = project_of(h.get("cwd", ""))
-    found, vectors = search(prompt[:2000], project, HOOK_TOP * 2, skip_session=h.get("session_id", ""))
-    found = [(s, r) for s, r, cos, exact in found
-             if exact or (cos >= HOOK_MIN if vectors else close_enough(prompt[:2000], r))][:HOOK_TOP]
-    give(found, h.get("session_id", ""), "UserPromptSubmit", LEAD.format(what="this request"), extra)
-
-
-def learn(scope):
-    """Stop: today's new log records go into the base, in the background (the hook returns at once)."""
-    if scope == "project" and user_hooks_on():
-        return
-    subprocess.Popen([sys.executable, os.path.realpath(__file__), "ingest"], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-
-
-def user_hooks(action):
-    """The same hooks for every Claude Code session of this user. A backup is kept before the first change."""
-    try:
-        with open(USER_SETTINGS, encoding="utf-8") as f:
-            raw = f.read()
-        settings = json.loads(raw)
-    except OSError:
-        raw, settings = None, {}
-    except ValueError:
-        sys.exit(f"{USER_SETTINGS} is not valid JSON: left as is.")
-    if action == "status":
-        print("user-level hooks: " + ("on (every session on this computer)" if user_hooks_on() else "off (only sessions in this folder)"))
-        return
-    hooks = settings.setdefault("hooks", {})
-    for event, items in HOOKS.items():
-        groups = hooks.setdefault(event, [])
-        for g in groups:                                # drop ours, keep the user's own hooks
-            g["hooks"] = [x for x in g.get("hooks", []) if "genius-ai-hook" not in x.get("command", "")]
-        groups[:] = [g for g in groups if g.get("hooks")]
-        if action == "on":
-            groups.append({"hooks": [{"type": "command", "timeout": t,
-                                      "command": f'/usr/bin/python3 "{os.path.join(ROOT, "bin", "lib", script)}" {arg} user 2>/dev/null || true  # genius-ai-hook'}
-                                     for script, arg, t in items]})
-        if not groups:
-            del hooks[event]
-    if not hooks:
-        settings.pop("hooks")
-    if raw is not None and not os.path.exists(USER_SETTINGS + ".bak-genius-know"):
-        with open(USER_SETTINGS + ".bak-genius-know", "w", encoding="utf-8") as f:
-            f.write(raw)
-    os.makedirs(os.path.dirname(USER_SETTINGS), exist_ok=True)
-    with open(USER_SETTINGS, "w", encoding="utf-8") as f:
-        json.dump(settings, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    print(f"user-level hooks {'on' if action == 'on' else 'off'}: {USER_SETTINGS} (new sessions)")
+    found = relevant(prompt[:2000], project, HOOK_MIN, HOOK_TOP, h.get("session_id", ""), exact_passes=True)
+    give(found, h.get("session_id", ""), "UserPromptSubmit", LEAD.format(what="this request"))
 
 
 def main():
     a = sys.argv[1:]
-    if a and a[0] in ("hook", "step", "stop", "learn") and os.environ.get("GENIUS_JUDGE"):
-        return                                      # the gate's judge: no knowledge, no log
-    if a and a[0] in ("hook", "step", "stop", "learn"):
-        scope = a[1] if len(a) > 1 else "project"
-        return {"hook": hook, "step": step, "stop": stop, "learn": learn}[a[0]](scope)
-    if len(a) == 2 and a[0] == "hooks" and a[1] in ("on", "off", "status"):
-        return user_hooks(a[1])
+    if a and a[0] in ("hook", "step", "stop"):
+        if not LOCKED and kb().LOCKED:
+            return                                  # the root-owned copy serves (system hooks): never twice
+        if not os.path.exists(DB):
+            return                                  # no base yet: a hook never makes one
+        return {"hook": hook, "step": step, "stop": stop}[a[0]]()
+    if a == ["init"]:
+        print(kb().init())
+        return
 
     def opt(name, default=""):
         if name in a:
@@ -632,6 +443,8 @@ def main():
     as_json = "--json" in a
     if as_json:
         a.remove("--json")
+    if a and a[0] in ("search", "list", "reembed", "stats", "probe") and not os.path.exists(DB):
+        sys.exit("there is no base yet — the owner runs `bin/genius know init`")
     if len(a) == 2 and a[0] == "search":
         found, vectors = search(a[1], project, n)
         if as_json:
@@ -645,36 +458,23 @@ def main():
             print("   " + r["text"][:400].replace("\n", "\n   "))
         if not found:
             print("nothing found")
+    elif len(a) == 2 and a[0] == "probe":
+        found, vectors = search(a[1], project or project_of(os.getcwd()), 8, skip_session="-")
+        print(f"gate: a request {HOOK_MIN}, a step {STEP_MIN}" + ("" if vectors else "   (no vectors: exact words only)"))
+        for s, r, cos, exact in found:
+            mark = "pass" if (exact or cos >= HOOK_MIN) else "    "
+            print(f"  {mark}  cos {cos:.3f}{' key' if exact else '    '}  {(r['project'] or '—')[:14]:<14} {r['text'][:80]}")
     elif len(a) == 2 and a[0] == "add":
         add(a[1], project, kind, source)
-    elif a and a[0] == "ingest" and len(a) <= 2:
-        ingest(a[1] if len(a) == 2 else "")
-    elif a and a[0] == "day" and len(a) <= 2:
-        day = a[1] if len(a) == 2 else datetime.now().strftime("%Y-%m-%d")
-        for at, proj, kind_, text in day_words(day):
-            print(f"- {at} [{proj or '—'}{', answer' if kind_ == 'answer' else ''}] {text}")
-        print(f"\ndigest of {day}:")
-        for r in db().execute("SELECT kind, project, text, source FROM entries WHERE source LIKE ? ORDER BY source", (f"digest {day}%",)):
-            print(f"  {r['kind']} · {r['project'] or '—'} · {r['text'][:200]}")
-    elif a and a[0] == "digested" and len(a) in (2, 3):
-        day, none = a[1], "--none" in a
-        if not re.fullmatch(r"\d{4}-\d\d-\d\d", day):
-            sys.exit("usage: bin/genius know digested <YYYY-MM-DD> [--none]")
-        c = db()
-        path = os.path.join(LOG_DIR, day + ".jsonl")
-        if os.path.exists(path):
-            store(c, from_log(path))                # the raw words are in the base before the file goes
-        n = c.execute("SELECT count(*) FROM entries WHERE source LIKE ?", (f"digest {day}%",)).fetchone()[0]
-        if not n and not none:
-            sys.exit(f"no record with the source «digest {day} …»: write them with `know add`, or pass --none "
-                     "when the day gave no durable knowledge. The log stays.")
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-        import daylog
-        moved = daylog.archive(day, n)
-        dropped = daylog.clean()
-        print(f"{day}: digested ({n} records), {moved} log lines archived" + (f"; old archives dropped: {', '.join(dropped)}" if dropped else ""))
-        left = [f"{d} ({k})" for d, k in daylog.pending()]
-        print("still waiting: " + (", ".join(left) or "nothing"))
+    elif len(a) == 2 and a[0] == "drop":
+        if a[1] not in kb().trusted():
+            sys.exit(f"no record «{a[1]}»")
+        owner_write([], [a[1]], f"{APP}: drop from the knowledge base the record {a[1]}")
+    elif a == ["list"]:
+        signed = kb().trusted()
+        for r in db().execute("SELECT * FROM entries ORDER BY project, at"):
+            if signed.get(r["id"]) == kb().digest(r):
+                print(f"{r['id']} · {r['project'] or '—'} · {r['kind']} · {r['text']}")
     elif a == ["reembed"]:
         c = db()
         rows = [dict(r) for r in c.execute("SELECT * FROM entries WHERE vector IS NULL OR model IS NOT ?", (MODEL,))]
@@ -692,7 +492,10 @@ def main():
     elif a == ["stats"]:
         c = db()
         total = c.execute("SELECT count(*) FROM entries").fetchone()[0]
-        print(f"{total} records · model {MODEL} · {os.path.relpath(DB, ROOT)}")
+        k = kb()
+        print(f"{total} rows, {len(k.trusted())} signed by the owner · model {MODEL} · {DB}")
+        print("  signature: " + ("ok" if k.listed() is not None else "none" if not os.path.exists(k.MANIFEST) else "BROKEN: nothing is served"))
+        print("  system lock: " + (f"on ({k.LOCK}, root)" if k.LOCKED else "off — sudo bin/kb-lock install"))
         import shutil
         if not shutil.which("ollama"):
             print("  vectors: off — Ollama is not installed. The search works on exact words. For search by meaning: "
@@ -704,8 +507,8 @@ def main():
         for r in c.execute("SELECT project, kind, count(*) AS n, sum(vector IS NULL) AS bare FROM entries GROUP BY 1, 2 ORDER BY 1, 2"):
             print(f"  {r['project'] or '—'} · {r['kind']}: {r['n']}" + (f" ({r['bare']} without a vector)" if r["bare"] else ""))
     else:
-        sys.exit('usage: bin/genius know search "<question>" [--project p] [-n 5] [--json] | add "<text>" [--project p] '
-                 "[--kind rule|decision|fact] [--source s] | ingest [<date>|all] | day [<date>] | digested <date> [--none] | reembed | stats | hooks on|off|status")
+        sys.exit('usage: bin/genius know init | search "<question>" [--project p] [-n 5] [--json] | add "<text>" [--project p] '
+                 "[--kind rule|decision|fact] [--source s] | drop <id> | list | reembed | stats | probe \"<text>\"")
 
 
 if __name__ == "__main__":

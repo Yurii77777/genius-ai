@@ -83,7 +83,7 @@ def _sentences(text):
 
 
 def lines(text):
-    """Sentences grouped into lines, but a sentence that opens a new project («Сайт: …») starts a new line."""
+    """Sentences grouped into lines, but a sentence that opens a new project («Shop: …») starts a new line."""
     out = []
     for s in _sentences(text):
         if out and not TOPIC.match(s) and len(out[-1]) + 1 + len(s) <= LINE:
@@ -93,7 +93,7 @@ def lines(text):
     return out
 
 
-TOPIC = re.compile(r"^[A-ZА-ЯІЇЄҐ][\w'’-]{1,24}:")       # «Сайт: …» — a sentence that opens a new project
+TOPIC = re.compile(r"^[A-ZА-ЯІЇЄҐ][\w'’-]{1,24}:")       # «Shop: …» — a sentence that opens a new project
 
 
 def pause_before(nxt):
