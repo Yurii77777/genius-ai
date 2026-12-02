@@ -3,18 +3,160 @@
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "timeout": 60, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/session_start.py\" 2>/dev/null || true" }
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-sessionstart-run.sh",
+            "timeout": 180
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 60,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/session_start.py\" 2>/dev/null || true"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-arm-pretool-check.sh --claude"
+          },
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-cd-pretool-check.sh --claude"
+          }
+        ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/bin/fm-subagent-pretool-check.sh --claude"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/kb_guard.py\""
+          },
+          {
+            "type": "command",
+            "timeout": 3,
+            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/work_status.py\" 2>/dev/null || true"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 20,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" hook"
+          }
         ]
       }
     ],
     "UserPromptSubmit": [
       {
         "hooks": [
-          { "type": "command", "timeout": 8, "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/sound_command.py\" 2>/dev/null || true" },
-          { "type": "command", "timeout": 5, "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/speak_reply.py\" stop 2>/dev/null || true" },
-          { "type": "command", "timeout": 180, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know_slash.py\" 2>/dev/null || true" },
-          { "type": "command", "timeout": 180, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" slash 2>/dev/null || true" },
-          { "type": "command", "timeout": 20, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" hook 2>/dev/null || true" }
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-host-mirror.sh hook claude",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 8,
+            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/sound_command.py\" 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/speak_reply.py\" stop 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "timeout": 180,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know_slash.py\" 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "timeout": 180,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" slash 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "timeout": 20,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" hook 2>/dev/null || true"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-turnend-guard.sh --claude"
+          },
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-claude-stop-autoarm.sh",
+            "asyncRewake": true,
+            "timeout": 28800
+          },
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-host-mirror.sh hook claude",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-stow-guard.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/speak_reply.py\" 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "timeout": 20,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" stop 2>/dev/null || true"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"${GROK_AGENT:-}${GROK_HOOK_EVENT:-}\" ] || exit 0; exec \"$CLAUDE_PROJECT_DIR\"/bin/fm-claude-stop-autoarm.sh",
+            "asyncRewake": true,
+            "timeout": 28800
+          }
         ]
       }
     ],
@@ -22,42 +164,32 @@
       {
         "matcher": "know",
         "hooks": [
-          { "type": "command", "timeout": 180, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know_slash.py\" 2>/dev/null || true" }
+          {
+            "type": "command",
+            "timeout": 180,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know_slash.py\" 2>/dev/null || true"
+          }
         ]
       },
       {
         "matcher": "gate",
         "hooks": [
-          { "type": "command", "timeout": 180, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" slash 2>/dev/null || true" }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "hooks": [
-          { "type": "command", "timeout": 5, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/kb_guard.py\"" },
-          { "type": "command", "timeout": 3, "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/work_status.py\" 2>/dev/null || true" }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          { "type": "command", "timeout": 20, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" hook" }
+          {
+            "type": "command",
+            "timeout": 180,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/gate.py\" slash 2>/dev/null || true"
+          }
         ]
       }
     ],
     "PostToolUse": [
       {
         "hooks": [
-          { "type": "command", "timeout": 10, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" step 2>/dev/null || true" }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          { "type": "command", "timeout": 10, "command": "/usr/bin/python3 \"$CLAUDE_PROJECT_DIR/voice/lib/speak_reply.py\" 2>/dev/null || true" },
-          { "type": "command", "timeout": 20, "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" stop 2>/dev/null || true" }
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" step 2>/dev/null || true"
+          }
         ]
       }
     ]
