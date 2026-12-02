@@ -254,20 +254,9 @@ def search(query, project, limit, skip_session=""):
 
 
 def project_of(cwd):
-    cwd = os.path.realpath(cwd or "")
-    best, name = "", ""
-    try:
-        with open(os.path.join(ROOT, "genius.config.json"), encoding="utf-8") as f:
-            projects = json.load(f).get("projects") or []
-    except (OSError, ValueError):
-        projects = []
-    for p in projects:
-        path = os.path.realpath(os.path.expanduser(p.get("path", "")))
-        if (cwd == path or cwd.startswith(path + os.sep)) and len(path) > len(best):
-            best, name = path, p["name"]
-    if not name and (cwd == ROOT or cwd.startswith(ROOT + os.sep)):
-        return APP
-    return name
+    """The project of a folder (bin/lib/registry.py: told by its repo), the tool's own name inside the tool, else ""."""
+    import registry
+    return registry.project_of(cwd, APP)
 
 
 def seen_path(session):

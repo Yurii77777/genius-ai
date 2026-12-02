@@ -14,7 +14,7 @@ LOCK="/Library/Application Support/$APP/kb-lock"
 MANAGED="/Library/Application Support/ClaudeCode/managed-settings.json"
 OWNER="${SUDO_USER:-$(id -un)}"
 DATA="$(dscl . -read "/Users/$OWNER" NFSHomeDirectory | awk '{print $2}')/Library/Application Support/$APP/kb"
-FILES="know.py kb.py know_slash.py kb_guard.py gate.py actions.py"
+FILES="know.py kb.py know_slash.py kb_guard.py gate.py actions.py registry.py"
 PY="/usr/bin/python3 -I"
 
 hooks() {  # $1 = on | off : our entries in the system settings, nothing else is touched

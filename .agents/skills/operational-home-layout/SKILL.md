@@ -1,12 +1,117 @@
 ---
 name: operational-home-layout
-description: Load when locating, interpreting, or changing Firstmate home, config, data, state, project, or generated runtime paths.
-user-invocable: false
+description: >-
+  Where this tool keeps its code, the owner's settings, the projects, its state and the knowledge base, and which of
+  them an agent may touch. Load before you look for, read, or change any file of the tool itself, when locating,
+  interpreting, or changing home, config, data, state, project, or generated runtime paths, and when the owner asks
+  "where is", "where does it store", «де лежить», «де зберігається».
+user-invocable: true
 metadata:
   internal: true
 ---
 
-# Operational home layout
+# operational-home-layout
+
+Two kinds of files live here. Product files are the same for everybody and are in git. Personal files belong to this
+owner on this computer and are never in git.
+
+Before you write a file of the tool, find its row. If the last column says «no», do not write it.
+
+## Product — in git
+
+| path | what | may an agent change it |
+|---|---|---|
+| `bin/genius`, `bin/lib/` | the owner's commands: setup, check, projects, the knowledge base, the gate | only as a task on the tool itself |
+| `bin/fm-*`, `bin/backends/` | the worker machinery: start, watch, steer, land | only as a task on the tool itself |
+| `bin/kb-lock` | puts the knowledge-base and gate checks under root | no: it is run by the owner with sudo |
+| `AGENTS.md` | the coordinator's manual | only as a task on the tool itself |
+| `.agents/skills/` (`.claude/skills` points to it) | the skills | only as a task on the tool itself |
+| `.claude/settings.json` | the hooks of this folder | only as a task on the tool itself |
+| `.claude/output-styles/`, `.claude/commands/` | the styles the owner can choose; the `/know` and `/gate` commands | only as a task on the tool itself |
+| `voice/bin`, `voice/lib`, `voice/sounds`, `voice/*.json`, `voice/requirements.*` | the voice | only as a task on the tool itself |
+| `docs/`, `tests/`, `README.md`, `LICENSES/` | documents, tests, licence texts | only as a task on the tool itself |
+
+A product file never holds a name, a login, a host, a path of this owner, or a fact about their projects.
+
+## Personal — never in git
+
+| path | what | who writes it | may an agent change it |
+|---|---|---|---|
+| `genius.config.json` | language, gender, voice | `bin/genius voice` | through that command only, never by hand |
+| `.claude/settings.local.json` | the chosen style; the owner's own permissions | `bin/genius style`, the owner | style: through the command; permissions: no |
+| `data/projects.md` | the list of projects and how each delivers | `bin/genius project add`; skill `project-management` | by that skill; `+yolo` only on the owner's word |
+| `projects/<name>/` | the clone of each project's repo | `bin/genius project add` | work happens in worktrees made from it, by workers |
+| `data/` (the rest), `config/` | backlog, briefs, reports; the settings of the worker machinery | the worker machinery and its skills | by the script or skill that owns the file (the tree below) |
+| `state/handoff.md`, `state/handoff-<date>.md` | the handoffs | the `day` skill | yes, by that skill |
+| `state/` (the rest) | runtime records of workers, hooks and the knowledge base | scripts | no: «never touch» in the tree below means it |
+| `voice/.venv`, `voice/models`, `voice/tools`, `voice/build`, `voice/run` | the installed voice | `voice/bin/install`, the voice itself | no |
+
+## Outside the folder
+
+| path | what | may an agent touch it |
+|---|---|---|
+| `~/Library/Application Support/genius-ai-pro/kb` | the knowledge base: records, the key, the signed list | **no. Not read, not listed, not written.** A hook refuses shell commands and writes there |
+| `/Library/Application Support/genius-ai-pro/kb-lock` | the root-owned copy of the checks, when the lock is installed | **no** |
+| `~/.config/herdr-app` | Herdr's own home | no: use `herdr-app` and `hc` |
+| the owner's own working folders of the same repos | the owner's work | no: workers use the clones in `projects/` |
+
+To see whether all of this is in place and works, run `bin/genius check` (skill `bootstrap-diagnostics`).
+
+To read the knowledge base, use `bin/genius know list | search "<words>" | stats`. They show only what the owner
+signed. What may run without asking: `bin/genius gate list`.
+
+## Examples
+
+Bad:
+
+```
+Owner: where are my rules stored?
+You:   (lists the folder of the knowledge base with ls)        ← refused by the hook, and rightly
+```
+
+Good:
+
+```
+Owner: where are my rules stored?
+You:   In ~/Library/Application Support/genius-ai-pro/kb, outside this folder, so git never sees them.
+       I cannot open that folder. I can show the records: (runs bin/genius know list)
+```
+
+Bad:
+
+```
+You: (adds a line to data/projects.md by hand and copies the owner's folder into projects/)
+```
+
+Good:
+
+```
+You: (runs bin/genius project add ~/code/shop)       ← it clones from the repo's remote and writes the line
+```
+
+Bad — work in the owner's own folder:
+
+```
+You: (edits ~/code/shop/src/cart.ts, because the task is about the shop)
+```
+
+Good: the worker gets a worktree made from `projects/shop`; the owner's `~/code/shop` is not touched.
+
+Bad — a personal fact in a product file:
+
+```
+# in bin/lib/registry.py
+DEFAULT = "~/code/shop"            ← a path of this owner, in a file that goes to everybody
+```
+
+When a file you need is in none of the tables and not in the tree below, say so and ask before you create it.
+Do not invent a new place.
+
+## The full tree of the worker machinery
+
+Every path it uses, and which script owns it. «LOCAL» means personal and gitignored.
+
+
 
 ```
 AGENTS.md            this file (CLAUDE.md is a real @AGENTS.md pointer to it)
@@ -180,5 +285,4 @@ state/               runtime records and signals; gitignored
   .lane-admission.lock  bin/fm-spawn.sh's machine-wide lane admission lock in the local root home, taken only with admit-spawns; never touch
   .last-watcher-beat watcher liveness beacon, touched every poll (including while absorbing benign wakes); guard scripts read it
   .subsuper-* .supervise-daemon.*   sub-supervisor internals; never touch
-.no-mistakes/        local validation state and evidence; gitignored
 ```

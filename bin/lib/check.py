@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import kb  # noqa: E402
-import projects  # noqa: E402
+import registry  # noqa: E402
 
 OK, WARN, BAD = "✅", "⚠️", "⛔"
 out = []
@@ -145,7 +145,7 @@ def gate():
 
 def setup_and_projects(network):
     g = "Setup"
-    cfg = projects.read()
+    cfg = registry.read()
     if cfg.get("language") in ("uk", "en") and cfg.get("gender") in ("female", "male"):
         say(OK, g, f"language {cfg['language']}, gender {cfg['gender']}")
     else:
@@ -163,38 +163,34 @@ def setup_and_projects(network):
             say(WARN, g, f"style «{local['outputStyle']}» is not one of this repo's ({', '.join(known) or 'none'}): "
                          "fine when it is your own style in ~/.claude", "")
     g = "Projects"
-    listed = cfg.get("projects") or []
+    listed = registry.listed()
     if not listed:
-        return say(WARN, g, "no project is attached", "bin/genius project add <path>")
+        return say(WARN, g, "no project yet", "bin/genius project add <git url | folder>")
     for p in listed:
-        full = projects.real(p.get("path", ""))
-        name = p.get("name", "?")
-        if not os.path.isdir(full):
-            say(BAD, g, f"{name}: the folder is missing ({p.get('path')})",
-                f"attach it again from its new place, or detach it: bin/genius project remove {name}")
+        name = p["name"]
+        if not os.path.exists(os.path.join(p["path"], ".git")):
+            say(BAD, g, f"{name}: its clone is missing (projects/{name})",
+                "clone it again into that folder, or remove the project (skill project-management)")
             continue
-        if not projects.is_repo(full):
-            say(WARN, g, f"{name}: not a git repo", "")
-            continue
-        code, url = run("git", "-C", full, "remote", "get-url", "origin")
-        m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?$", url or "")
-        if code or not m:
-            say(OK, g, f"{name}: in place" + ("" if not code else " (no «origin» remote)"))
+        repo = registry.repo_of(p["path"])
+        m = re.fullmatch(r"[^/\s]+/[^/\s]+", repo or "")
+        if not m:
+            say(OK, g, f"{name}: in place" + ("" if repo else " (no remote: local-only)"))
         elif not network or not shutil.which("gh"):
-            say(OK, g, f"{name}: in place ({m.group(1)}; GitHub not asked)")
+            say(OK, g, f"{name}: in place ({repo}; GitHub not asked)")
         else:
-            code, text = run("gh", "repo", "view", m.group(1), "--json", "name", "-q", ".name", timeout=12)
+            code, text = run("gh", "repo", "view", repo, "--json", "name", "-q", ".name", timeout=12)
             if code == 0:
-                say(OK, g, f"{name}: in place, GitHub answers for {m.group(1)}")
+                say(OK, g, f"{name}: in place, GitHub answers for {repo}")
             elif code == 124:
-                say(WARN, g, f"{name}: GitHub did not answer in time for {m.group(1)}", "check the network, then run the check again")
+                say(WARN, g, f"{name}: GitHub did not answer in time for {repo}", "check the network, then run the check again")
             else:
-                other = gh_account_for(m.group(1))
+                other = gh_account_for(repo)
                 if other:
-                    say(WARN, g, f"{name}: the active gh account cannot read {m.group(1)}; the account «{other}» can",
+                    say(WARN, g, f"{name}: the active gh account cannot read {repo}; the account «{other}» can",
                         f"for work in this project: gh auth switch --user {other}")
                 else:
-                    say(BAD, g, f"{name}: no signed-in gh account can read {m.group(1)}",
+                    say(BAD, g, f"{name}: no signed-in gh account can read {repo}",
                         "sign in with the account that owns it, in a terminal: gh auth login")
 
 
@@ -218,7 +214,11 @@ def tools(network):
     else:
         _, app = run("herdr-app", "--version")
         _, core = run("hc", "--version")
-        spaces = projects.herdr_spaces()
+        try:
+            r = subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=15)
+            spaces = json.loads(r.stdout).get("spaces", []) if r.returncode == 0 else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            spaces = None
         if spaces is None:
             say(WARN, g, f"{app}, {core}: the window does not answer", "open Herdr; herdr-app status says what is wrong")
         else:
@@ -240,13 +240,13 @@ def tools(network):
 
 def voice():
     g = "Voice"
-    v = (projects.read().get("voice") or {})
+    v = (registry.read().get("voice") or {})
     if not v.get("enabled"):
         return say(OK, g, "off (turn it on: bin/genius voice)")
     sys.path.insert(0, os.path.join(ROOT, "voice", "lib"))
     try:
         import doctor
-        lang = projects.read().get("language") or "all"
+        lang = registry.read().get("language") or "all"
         langs = ["uk", "en"] if lang == "all" else [lang]
         r = doctor.report(langs, v.get("dictation") == "on", False)
     except Exception as e:                                   # the voice has its own doctor: never let it break this one

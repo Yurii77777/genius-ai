@@ -3,7 +3,7 @@
 # bin/genius check [--no-network]          what works, what is missing or broken, each with its fix; changes nothing
 # bin/genius voice                         voice or text only, the language, the voice (female / male), dictation
 # bin/genius style [<name>|default]         the manner of the replies
-# bin/genius project list | add <path> [--name n] | remove <name> | scan <folder> | space <name>     the attached projects
+# bin/genius project list | add <git url | folder> [--name n]     the projects: each one a clone in projects/
 # bin/genius gate list | test "<command>" | allow|deny|ask <kind> [<project>|*] [<target>|*]     important actions: the owner's decisions
 # bin/genius know add"<text>" | drop <id>  written only after the owner's Touch ID
 # bin/genius know search "<question>" | list | stats | reembed
@@ -15,10 +15,10 @@ case "${1:-}" in
     /usr/bin/python3 -I bin/lib/setup.py init || exit $?
     echo
     echo "— Projects —"
-    exec /usr/bin/python3 -I bin/lib/projects.py offer ;;
+    exec /usr/bin/python3 -I bin/lib/registry.py offer ;;
   check) shift; exec /usr/bin/python3 -I bin/lib/check.py "$@" ;;
   voice|style) exec /usr/bin/python3 -I bin/lib/setup.py "$@" ;;
-  project) shift; exec /usr/bin/python3 -I bin/lib/projects.py "$@" ;;
+  project) shift; exec /usr/bin/python3 -I bin/lib/registry.py "$@" ;;
   gate) shift; exec /usr/bin/python3 -I bin/lib/gate.py "$@" ;;
   know) shift; exec /usr/bin/python3 -I bin/lib/know.py "$@" ;;
   *) sed -n '2,9p' "$0"; exit 2 ;;

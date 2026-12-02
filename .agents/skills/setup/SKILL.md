@@ -25,7 +25,7 @@ Say this when the owner asks what it is. Do not add a capability that is not in 
 |---|---|
 | A knowledge base only the owner can write | `/know <text>` + Touch ID; hooks bring the records to the agent by themselves |
 | A gate on important actions (merge, push, release, remote, delete, cloud): the owner's signed decision, or the owner asked at that moment | `/gate allow\|deny\|ask …` + Touch ID |
-| Attached projects, each with its own Herdr space | `bin/genius project …` |
+| Projects: each one a clone that workers work on, so the owner's own folder is never touched | `bin/genius project add …` |
 | A local voice: spoken replies, dictation with F5 | chosen at setup; `sound off` / `sound on` |
 | A choice of the manner of the replies | `bin/genius style` |
 | The day: handoff at night, brief in the morning, one question at a time | `/day close`, `/day open`, `/day me` |
@@ -43,13 +43,14 @@ Say this when the owner asks what it is. Do not add a capability that is not in 
    - **Voice** — shows what this Mac has and what the voice costs in disk and memory, then asks: voice or text
      only. With voice: four samples to hear, then dictation yes or no. Nothing is downloaded before a «yes».
    - **Style** — the manner of the replies: Claude Code's own, or one of the styles of this repo.
-   - **Projects** — asks for the folder with their repos and which of them to attach.
+   - **Projects** — asks for the folder with their repos and which of them to add. Each one is cloned into
+     `projects/`, so it takes a while for a big repo.
 3. Wait until they say it is done. Then check, each with its own command:
 
    | check | command | good |
    |---|---|---|
    | the base exists | `bin/genius know stats` | `signature: none` (empty) or `ok` |
-   | projects are attached | `bin/genius project list` | their names and paths |
+   | projects are added | `bin/genius project list` | their names and repos |
    | the voice, if they chose it | `voice/bin/doctor` | `Verdict: ready` |
 
 4. Say what works now, in the owner's words, and the one thing to try first: write a rule with `/know`.
@@ -90,7 +91,7 @@ You:   One command, in a terminal (not here, it asks you questions):
 |---|---|
 | to turn the voice on, or change the voice | `bin/genius voice` (in a terminal) |
 | another style | `bin/genius style` (in a terminal), or `bin/genius style <name>` / `bin/genius style default` |
-| more projects | `bin/genius project add <path>` — this one you may run for them (skill `projects`) |
+| more projects | `bin/genius project add <git url \| folder>` — this one you may run for them (skill `project-management`) |
 
 ## When a step failed
 

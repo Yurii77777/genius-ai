@@ -27,7 +27,7 @@ With no mode named, choose by the owner's words. When they fit none, ask which o
 
 Use only these. Never describe a state you did not read in this invocation.
 
-- The attached projects: `bin/genius project list`. For each one, read-only: the branch, uncommitted work,
+- The projects: `bin/genius project list`. For each one, read-only, in its clone `projects/<name>`: the branch, uncommitted work,
   local branches that are in no pull request, open pull requests with their checks and conflicts, failed runs.
 - The history of this session that you can see: what was asked, done, promised, and left unanswered.
 - The handoff: `state/handoff.md`. Older ones: `state/handoff-<YYYY-MM-DD>.md`.
@@ -175,44 +175,13 @@ Bad lines that must not be in a handoff, and why:
 2. **Check every item against the live state.** A handoff is old the moment it is written. A pull request that
    merged overnight, a question the owner already answered, a run that finished: move or drop the item and say
    what changed. Never present an item whose subject is already done.
-3. **Read what the night changed.** The handoff knows the evening; these it cannot know:
-
-   | look at | with | what it tells you |
-   |---|---|---|
-   | what was due overnight (a release, a scheduled job, a nightly run named in the handoff) | the project's own check | did it happen, and did it pass |
-   | the terminals of yesterday | `hc ls --all` | which still run, which ended, which were lost in a restart |
-   | stacks and servers | `docker ps` | what still holds memory; what «Running» needs and is now down |
-   | pull requests of «Needs you» and «Running» | their URLs | merged, closed, red, or in conflict since the evening |
-   | the tool itself | `bin/genius check --no-network` | a reboot or an update that broke something |
-
+3. **Read what the night changed.** Load `session-start-recovery`: its section «What the night changed» lists what to
+   look at and how to say it.
 4. Add what the live state shows and the handoff does not have.
 5. Give the brief: the four sections, one line per item. The details stay in the handoff.
 6. When «Needs you» is not empty, go on with `me`.
 
 Open is read-only. If the state suggests an action, name it in its section and leave it.
-
-What the night usually leaves, and how to say it:
-
-```
-Bad:   «Yesterday's worker is down. Do I continue its work?»          ← asked for every worker, every morning
-Good:  «Running · Shop: the price-import worker was lost in the restart. Its last commit is pushed
-        (fix/price-import, 21:30). It can go on from there as soon as item 2 of Needs you is answered.»
-
-Bad:   «The page is ready for your review.»                           ← its server stopped at night
-Good:  «Needs you · Shop: the new cart page waits for your look. Its server is down since the night;
-        I start it when you get to this item.»
-
-Bad:   «Release: see the handoff.»
-Good:  «Done · Shop: the evening release went out at 21:43, version 1.8.3 answers on /health.»
-       or
-       «Needs you · Shop: the evening release failed at the type check at 21:50. Nothing was deployed;
-        production is still 1.8.2. …» (the full item)
-```
-
-A worker that was interrupted is not a question by itself. If its work is saved and nothing blocks it, say where
-it stopped under «Running». It becomes «Needs you» only when the owner must decide something before it goes on.
-
-Before you give a review item in `me`, make sure its page answers: start its server first, then present the item.
 
 ## me — where the owner is needed
 

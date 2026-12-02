@@ -23,24 +23,11 @@ USAGE = "/know [project] [rule|decision|fact] <text>"
 
 
 def names():
-    """{lower-case name, tag or spoken name: the project's config name}"""
+    """{lower-case name: the project's name in the registry}"""
+    import registry
     out = {APP: APP}
-    try:
-        with open(os.path.join(ROOT, "genius.config.json"), encoding="utf-8") as f:
-            projects = json.load(f).get("projects") or []
-    except (OSError, ValueError):                   # no project is attached yet
-        projects = []
-    for p in projects:
-        n = p["name"]
+    for n in registry.names():
         out[n.lower()] = n
-        try:
-            with open(os.path.join(ROOT, "data", "projects", n, "project.json"), encoding="utf-8") as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            continue
-        for w in (d.get("tag", "").split() or [""])[-1:] + [d.get("spoken", "")]:
-            if w:
-                out[w.lower()] = n
     return out
 
 

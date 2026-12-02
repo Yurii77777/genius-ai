@@ -5,7 +5,7 @@
     bin/genius style [<name>|default]   the manner of the replies: Claude Code's own, or a style of this repo
 
 It asks in a terminal. Nothing is downloaded before it shows the size, the memory it needs, and gets a «yes».
-The answers go to genius.config.json (language, gender, voice) and .claude/settings.local.json (outputStyle).
+The answers go to genius.config.json (language, gender, voice; bin/lib/registry.py) and .claude/settings.local.json (outputStyle).
 Both files are personal and are not in git.
 """
 import json
@@ -25,7 +25,7 @@ PERSONAS = [("uk", "female", "Українська · жіночий"), ("uk", "
             ("en", "female", "English · female"), ("en", "male", "English · male")]
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(VOICE, "lib"))
-import projects  # noqa: E402
+import registry  # noqa: E402
 
 
 def tty():
@@ -52,13 +52,7 @@ def gb(n):
 
 
 def save(**changes):
-    data = projects.read()
-    for key, value in changes.items():
-        if isinstance(value, dict):
-            data[key] = dict(data.get(key) or {}, **value)
-        else:
-            data[key] = value
-    projects.write(data)
+    registry.save(**changes)
 
 
 # ---------------------------------------------------------------- voice

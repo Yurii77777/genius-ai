@@ -1296,13 +1296,13 @@ else
       exit 1
     }
     case "$MODE" in
-    no-mistakes | direct-PR | local-only) ;;
-    no-mistakes-prod-only)
-      echo "error: no-mistakes-prod-only is a registry policy, not a task mode; classify this task's surface and resolve it to no-mistakes or direct-PR at intake" >&2
+    direct-PR | local-only) ;;
+    no-mistakes | no-mistakes-prod-only)
+      echo "error: no-mistakes is not part of this pipeline (cut on the owner's word, 2026-12-02: its review rounds burn tokens); use direct-PR or local-only" >&2
       exit 1
       ;;
     *)
-      echo "error: --mode must be one of no-mistakes, direct-PR, local-only (got '$MODE')" >&2
+      echo "error: --mode must be one of direct-PR, local-only (got '$MODE')" >&2
       exit 1
       ;;
     esac

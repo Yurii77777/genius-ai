@@ -48,19 +48,20 @@ except OSError:
 sys.path.insert(0, HERE)
 import actions  # noqa: E402
 import kb  # noqa: E402
+import registry  # noqa: E402
 from actions import KINDS, UNKNOWN, Action  # noqa: E402
 
 VERDICTS = ("allow", "deny", "ask")
 STRENGTH = {"deny": 2, "ask": 1, "allow": 0}
 RECORD = re.compile(r"^gate (allow|deny|ask) ([a-z-]+) (\S+)$")
-NONE = "-"                                          # an action outside every attached project
+NONE = "-"                                          # an action that belongs to no project of this tool
 
 
 @dataclass(frozen=True)
 class Rule:
     verdict: str         # allow | deny | ask
     kind: str            # one of actions.KINDS
-    project: str         # an attached project's name, or "*"
+    project: str         # a project's name (data/projects.md), or "*"
     target: str          # exact, a pattern with *, or "*"
     id: str = ""
     note: str = ""
@@ -76,32 +77,12 @@ def rule_id(kind: str, project: str, target: str) -> str:
     return hashlib.sha1(f"gate|{kind}|{project}|{target}".encode()).hexdigest()[:16]
 
 
-def projects() -> List[dict]:
-    try:
-        with open(os.path.join(ROOT, "genius.config.json"), encoding="utf-8") as f:
-            return [p for p in (json.load(f).get("projects") or []) if isinstance(p, dict) and p.get("name")]
-    except (OSError, ValueError):
-        return []
-
-
 def project_of(action: Action) -> str:
-    """The attached project an action belongs to: by the folder it runs in, else by the repo it names."""
-    cwd = os.path.realpath(action.cwd)
-    best, name = "", NONE
-    listed = projects()
-    for p in listed:
-        path = os.path.realpath(os.path.expanduser(p.get("path", "")))
-        if (cwd == path or cwd.startswith(path + os.sep)) and len(path) > len(best):
-            best, name = path, p["name"]
-    if not action.repo:
-        return name
-    origin = lambda path: actions.repo_of_url(actions.git(path, "remote", "get-url", "origin"))     # noqa: E731
-    if name != NONE and origin(best) == action.repo:
-        return name
-    for p in listed:                                            # the command names another repo than the folder's
-        if origin(os.path.realpath(os.path.expanduser(p.get("path", "")))) == action.repo:
-            return p["name"]
-    return NONE                                                 # a repo no attached project has: no project's decision fits
+    """The project an action belongs to. An action that names a repo belongs to that repo's project; any other
+    belongs to the project of the folder it runs in. NONE when no project fits: then no project's decision does."""
+    if action.repo:
+        return registry.by_repo(action.repo) or NONE
+    return registry.project_of(action.cwd) or NONE
 
 
 def rules() -> Tuple[List[Rule], List[str]]:
@@ -154,7 +135,7 @@ def decide(action: Action, project: str, known: List[Rule]) -> Tuple[str, Option
 
 
 def describe(action: Action, project: str) -> str:
-    where = f"project {project}" if project != NONE else "no attached project"
+    where = f"project {project}" if project != NONE else "no project of this tool"
     repo = f", repo {action.repo}" if action.repo else ""
     return f"{action.kind} → {action.target} ({where}{repo})"
 
@@ -235,9 +216,9 @@ def parse_key(words: List[str]) -> Tuple[str, str, str, str]:
     target = words[2] if len(words) > 2 else "*"
     if kind not in KINDS:
         sys.exit(f"⛔ no kind «{kind}». Kinds: " + ", ".join(KINDS))
-    names = [p["name"] for p in projects()]
+    names = registry.names()
     if project not in names and project != "*":
-        sys.exit(f"⛔ no attached project «{project}». Attached: " + (", ".join(names) or "none") + ". For every project write *")
+        sys.exit(f"⛔ no project «{project}». Projects: " + (", ".join(names) or "none") + ". For every project write *")
     if target == UNKNOWN or re.search(r"\s", target):
         sys.exit(f"⛔ a target is one word without spaces, and never «{UNKNOWN}»")
     return kind, project, target, note
