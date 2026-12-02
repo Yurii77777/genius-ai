@@ -1,9 +1,10 @@
 ---
 name: bearings
 description: >-
-  Generate a "pick up where I left off" fleet digest.
-  Use when the captain invokes /bearings (plain, file, or lavish) or asks for a bearings report, morning brief, status report, catch-up, "where did I leave off", or "what's in the works".
+  The state of all workers as four sections from one deterministic snapshot, and the interactive board of it.
+  Use when the owner invokes /bearings (plain, file, or lavish) or asks for the board.
   Also use on a contributions check wake, when filing work linked to an upstream issue, and on a procevent lavish wake whose source id is the bearings board's.
+  For a morning brief, the end of a day, "where did I leave off" or "what waits for me" in plain words, use the skill `day`: it reads the same snapshot and adds the handoff.
 user-invocable: true
 metadata:
   internal: true

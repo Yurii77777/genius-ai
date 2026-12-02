@@ -9,7 +9,12 @@ A clean install has no decisions: every important action asks. Decisions grow as
     bin/genius gate drop <kind> [<project>|*] [<target>|*]                 remove a decision (Touch ID)
     bin/genius gate list                                                   every decision
     bin/genius gate test "<command>" [--cwd <folder>]                      what the gate would say; runs nothing
-    (hook)  PreToolUse, Bash   gate.py hook
+    (hook)  PreToolUse, Bash   gate.py hook                                Claude Code: the coordinator and Claude workers
+    gate.py check --cwd <folder> --command "<command>"                     any other program: exit 2 and the reason on stderr
+    gate.py opencode-plugin                                                the plugin bin/fm-spawn.sh gives an OpenCode worker
+
+In the coordinator's session an action without a decision asks the operator. A worker has nobody to ask: there the
+same action is refused, and the worker is told to stop and report `needs-decision` to its supervisor.
 
 A decision is a signed record of the knowledge base (kind «gate»), so only the owner can make one. It is found
 by its exact key — kind, project, target — never by similarity of words.
@@ -190,6 +195,10 @@ def hook() -> None:
     asked = [(a, p, r) for a, p, v, r in judged if v == "ask"]
     if not asked:
         return                                                  # every action is allowed by the owner: step aside
+    if in_worker():                                             # a prompt in a worker's terminal waits for nobody
+        _, reason = check(command, cwd)
+        reply("deny", reason)
+        return
     lines = []
     for a, p, r in asked:
         why = "the owner decided: ask every time" if r else "the owner has no decision about this"
@@ -201,6 +210,100 @@ def hook() -> None:
             lines.append(f"    to decide it for good:   /gate allow {a.kind} {name} {a.target}    or    /gate deny {a.kind} {name} {a.target}")
     reply("ask", "genius-ai-pro gate — an important action needs the operator:\n" + "\n".join(lines) +
           "\nAllow here lets this one command run. Only the owner makes a standing decision, with /gate.")
+
+
+# ---------------------------------------------------------------- workers: nobody is there to ask
+
+WORKER_STOP = ("You are a worker: nobody at this terminal can allow it, and you cannot ask the owner yourself. "
+               "Do not look for another way to do the same thing. Stop this step and report it to your supervisor "
+               "with one status line that starts with `needs-decision`, naming the action and its target; then wait.")
+
+
+def in_worker() -> bool:
+    """A worker started by bin/fm-spawn.sh (it exports the task's inbox)."""
+    return bool(os.environ.get("FM_TASK_INBOX") or os.environ.get("FM_TASK_ID"))
+
+
+def check(command: str, cwd: str) -> Tuple[int, str]:
+    """For a program that has no ask: (0, "") when the command may run, (2, reason) when it may not.
+    A deny is a deny; an «ask» with nobody to ask is a stop. The knowledge-base guard is asked too."""
+    try:
+        import kb_guard
+        what = kb_guard.verdict({"tool_name": "Bash", "tool_input": {"command": command}})
+        if what:
+            return 2, f"{kb.APP} kb-guard: {what}. {kb_guard.OWNER}"
+        judged = judge(command, cwd)
+    except Exception as e:
+        if any(rx.search(command) for rx, _ in actions.FALLBACK):
+            return 2, f"{kb.APP} gate: the gate itself failed ({type(e).__name__}: {e}) on a command with an important action. {WORKER_STOP}"
+        return 0, ""
+    lines = []
+    for a, p, v, r in judged:
+        if v == "deny":
+            lines.append(f"• {describe(a, p)} — refused by the owner's decision «{r.text()}»" + (f": {r.note}" if r.note else ""))
+        elif v == "ask":
+            lines.append(f"• {describe(a, p)} — " + ("the target could not be read for sure" if a.target == UNKNOWN
+                                                     else "the owner decided: ask every time" if r else "the owner has no decision about this"))
+    if not lines:
+        return 0, ""
+    return 2, f"{kb.APP} gate — this needs the owner:\n" + "\n".join(lines) + "\n" + WORKER_STOP
+
+
+OPENCODE_PLUGIN = r'''// The gate and the knowledge-base guard for an OpenCode worker. Written by bin/fm-spawn.sh
+// (bin/lib/gate.py opencode-plugin). Before every shell command it asks __GATE__ whether the command
+// holds an important action; a refusal is thrown, which stops the command and shows the reason to the agent.
+import { spawn } from "node:child_process";
+
+const GATE = __GATE_JSON__;
+const GATED = /\b(git\b[^|;&]*\bpush|gh\s+pr\s+merge|pulls\/\d+\/merge|ssh|scp|rsync|aws|kubectl|docker)\b/;
+
+function ask(command, cwd) {
+  return new Promise((done) => {
+    let err = "";
+    const child = spawn("/usr/bin/python3", ["-I", GATE, "check", "--cwd", cwd || process.cwd(), "--command", command],
+      { stdio: ["ignore", "ignore", "pipe"] });
+    child.stderr.on("data", (chunk) => { err += chunk.toString(); });
+    child.on("error", () => done({ code: -1, err: "" }));
+    child.on("close", (code) => done({ code: code ?? -1, err }));
+  });
+}
+
+async function guard(command, cwd) {
+  if (!command || typeof command !== "string") return;
+  const answer = await ask(command, cwd);
+  if (answer.code === 2) throw new Error(answer.err.trim() || "refused by the gate");
+  if (answer.code !== 0 && GATED.test(command)) {      // the gate did not answer: an important action still does not run
+    throw new Error("the gate could not be asked, and this command holds an important action. Stop and report it as needs-decision.");
+  }
+}
+
+// OpenCode 1
+export const GeniusGate = async ({ directory, worktree }) => ({
+  "tool.execute.before": async (input, output) => {
+    if (input?.tool !== "bash") return;
+    await guard(output?.args?.command, worktree || directory);
+  },
+});
+
+// OpenCode 2
+export default {
+  id: "genius.gate",
+  server: GeniusGate,
+  setup(ctx) {
+    if (!ctx?.tool?.hook) return;
+    ctx.tool.hook("execute.before", async (event) => {
+      if (event?.tool !== "shell") return;
+      await guard(event.input?.command, ctx?.location?.project?.directory);
+    });
+  },
+};
+'''
+
+
+def authoritative() -> str:
+    """The gate.py a worker must ask: the root-owned copy when the lock is installed, else this one."""
+    locked = os.path.join(kb.LOCK, "gate.py")
+    return locked if os.path.exists(locked) else os.path.realpath(__file__)
 
 
 # ---------------------------------------------------------------- the owner's side
@@ -339,6 +442,19 @@ def main() -> None:
         return slash()
     if a == ["selftest"]:
         sys.exit(selftest())
+    if a == ["where"]:
+        print(authoritative())
+        return
+    if a == ["opencode-plugin"]:
+        sys.stdout.write(OPENCODE_PLUGIN.replace("__GATE_JSON__", json.dumps(authoritative())).replace("__GATE__", authoritative()))
+        return
+    if a[:1] == ["check"] and "--command" in a:
+        command = a[a.index("--command") + 1] if a.index("--command") + 1 < len(a) else ""
+        cwd = a[a.index("--cwd") + 1] if "--cwd" in a and a.index("--cwd") + 1 < len(a) else os.getcwd()
+        code, reason = check(command, cwd)
+        if reason:
+            sys.stderr.write(reason + "\n")
+        sys.exit(code)
     if a in ([], ["list"]):
         return show()
     if a[0] in VERDICTS:

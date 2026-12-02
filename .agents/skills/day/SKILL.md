@@ -29,6 +29,8 @@ Use only these. Never describe a state you did not read in this invocation.
 
 - The projects: `bin/genius project list`. For each one, read-only, in its clone `projects/<name>`: the branch, uncommitted work,
   local branches that are in no pull request, open pull requests with their checks and conflicts, failed runs.
+- The workers and what they hold: `bin/fm-bearings-snapshot.sh --json`. It is the one reader of the workers' state:
+  what needs the owner, what landed, what is under way, what is queued and why. Do not rebuild that from terminals.
 - The history of this session that you can see: what was asked, done, promised, and left unanswered.
 - The handoff: `state/handoff.md`. Older ones: `state/handoff-<YYYY-MM-DD>.md`.
 - The owner's knowledge base. The hooks bring its records by themselves; `bin/genius know search "<words>"` asks it.

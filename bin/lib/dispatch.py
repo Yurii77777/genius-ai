@@ -112,6 +112,50 @@ def choose(kind: str, data: dict, off: Dict[str, str]) -> Tuple[Optional[dict], 
     return None, skipped
 
 
+RULES_BEGIN, RULES_END = "<!-- owner-rules:begin -->", "<!-- owner-rules:end -->"
+
+
+def owner_rules(task: str) -> int:
+    """Put the owner's signed rules that fit this task into its brief, so a worker of any program gets them: a worker
+    outside Claude Code has no hook that would bring them. Returns how many. The block is rewritten on every call."""
+    import re
+    path = os.path.join(ROOT, "data", task, "brief.md")
+    with open(path, encoding="utf-8") as f:
+        brief = f.read()
+    brief = re.sub(re.escape(RULES_BEGIN) + r".*?" + re.escape(RULES_END) + r"\n?", "", brief, flags=re.S)
+    m = re.search(r"^# Task\n(.*?)(?=^# )", brief, re.S | re.M)
+    task_text = (m.group(1) if m else brief[:3000]).strip()
+    project = re.search(r"git worktree of ([^\s,]+)", brief)
+    name = project.group(1) if project else ""
+    query = "\n".join(l for l in task_text.split("\n") if l.strip() and not l.lstrip().startswith("#"))
+    try:
+        sys.path.insert(0, HERE)
+        import know
+        import registry
+        # every signed record of this project, by its key; from the rest only what fits the task by meaning
+        own = know.of_project(name)[:30] if name in registry.names() else []
+        have = {r["id"] for r in own}
+        general = [r for _, r in know.relevant(query[:2000], name, know.HOOK_MIN, 8, "", exact_passes=True)
+                   if r["id"] not in have and r["project"] not in registry.names()]
+        found = [(0, r) for r in own + general]
+    except Exception:
+        found = []
+    if found:
+        lines = [RULES_BEGIN, "## The owner's standing rules for this work",
+                 "These are the owner's own signed rules, found for this task. Follow them. Where one disagrees with the task "
+                 "above, do not choose: stop and report it as `needs-decision`."]
+        for _, r in found:
+            lines.append(f"- [{r['project'] or 'general'} · {r['kind']}] {r['text']}")
+        block = "\n".join(lines) + "\n" + RULES_END + "\n"
+        at = m.end() if m else len(brief)
+        brief = brief[:at] + block + "\n" + brief[at:]
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(brief)
+    os.replace(tmp, path)
+    return len(found)
+
+
 def flags(p: dict) -> str:
     return " ".join(f"--{k} {p[k]}" for k in ("harness", "model", "effort") if p.get(k))
 
@@ -124,6 +168,9 @@ def resolve(task: str, kind: str) -> None:
     folder = os.path.join(ROOT, "data", task)
     if not os.path.isfile(os.path.join(folder, "brief.md")):
         sys.exit(f"⛔ no brief for «{task}» (data/{task}/brief.md). Write the brief first: bin/fm-brief.sh")
+    with open(os.path.join(folder, "brief.md"), encoding="utf-8") as f:
+        if "{TASK}" in f.read():
+            sys.exit(f"⛔ the brief of «{task}» still has the {{TASK}} placeholder: write the task into it first.")
     chosen, skipped = choose(kind, data, off_read())
     if chosen is None:
         sys.exit(f"⛔ nothing left in the chain of «{kind}»:\n   " + "\n   ".join(skipped or ["the chain is empty"]) +
@@ -136,7 +183,9 @@ def resolve(task: str, kind: str) -> None:
     os.replace(tmp, os.path.join(folder, "dispatch-resolution.json"))
     for s in skipped:
         print(f"skipped  {s}")
+    rules = owner_rules(task)
     print(f"✅ {task}: {kind} → {label(chosen)}")
+    print(f"   the owner's rules put into the brief: {rules}")
     print(f"   spawn with:  {flags(chosen)}")
 
 

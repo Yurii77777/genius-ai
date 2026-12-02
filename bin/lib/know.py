@@ -253,6 +253,17 @@ def search(query, project, limit, skip_session=""):
     return out[:limit], qv is not None
 
 
+def of_project(project):
+    """Every signed record of one project (rules first, then decisions, then facts; newest first in each)."""
+    if not project or not os.path.exists(DB):
+        return []
+    signed = kb().trusted()
+    order = {"rule": 0, "decision": 1, "fact": 2}
+    rows = [r for r in db().execute("SELECT * FROM entries WHERE project = ? AND kind != 'gate'", (project,))
+            if signed.get(r["id"]) == kb().digest(r)]
+    return sorted(rows, key=lambda r: (order.get(r["kind"], 3), r["at"] or ""), reverse=False)
+
+
 def project_of(cwd):
     """The project of a folder (bin/lib/registry.py: told by its repo), the tool's own name inside the tool, else ""."""
     import registry

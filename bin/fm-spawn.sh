@@ -6931,6 +6931,18 @@ export const FmBusyState = async () => {
 EOF
     fi
     exclude_path '.opencode/plugins/fm-busy-state.js'
+    # The gate and the knowledge-base guard for this worker (bin/lib/gate.py): OpenCode has no hooks of Claude Code's
+    # kind, so the same check rides a plugin that refuses a shell command before it runs. A worker has nobody to ask,
+    # so an action without the owner's decision is refused there and reported as needs-decision.
+    if [ -f "$FM_ROOT/bin/lib/gate.py" ]; then
+      if /usr/bin/python3 -I "$FM_ROOT/bin/lib/gate.py" opencode-plugin >"$WT/.opencode/plugins/genius-gate.js" 2>/dev/null; then
+        exclude_path '.opencode/plugins/genius-gate.js'
+      else
+        rm -f "$WT/.opencode/plugins/genius-gate.js"
+        echo "error: could not write the gate plugin for the OpenCode worker; refusing to start a worker the gate cannot see" >&2
+        exit 1
+      fi
+    fi
     ;;
   pi | pi-signed)
     # Written OUTSIDE the worktree: pi's project-trust gate fires on any extension
