@@ -4,6 +4,7 @@
 # bin/genius voice                         voice or text only, the language, the voice (female / male), dictation
 # bin/genius style [<name>|default]         the manner of the replies
 # bin/genius project list | add <git url | folder> [--name n]     the projects: each one a clone in projects/
+# bin/genius dispatch kinds | <task-id> <kind> | off|on <name>     which program and model take a task, by the owner's map
 # bin/genius gate list | test "<command>" | allow|deny|ask <kind> [<project>|*] [<target>|*]     important actions: the owner's decisions
 # bin/genius know add"<text>" | drop <id>  written only after the owner's Touch ID
 # bin/genius know search "<question>" | list | stats | reembed
@@ -19,7 +20,8 @@ case "${1:-}" in
   check) shift; exec /usr/bin/python3 -I bin/lib/check.py "$@" ;;
   voice|style) exec /usr/bin/python3 -I bin/lib/setup.py "$@" ;;
   project) shift; exec /usr/bin/python3 -I bin/lib/registry.py "$@" ;;
+  dispatch) shift; exec /usr/bin/python3 -I bin/lib/dispatch.py "$@" ;;
   gate) shift; exec /usr/bin/python3 -I bin/lib/gate.py "$@" ;;
   know) shift; exec /usr/bin/python3 -I bin/lib/know.py "$@" ;;
-  *) sed -n '2,9p' "$0"; exit 2 ;;
+  *) sed -n '2,10p' "$0"; exit 2 ;;
 esac

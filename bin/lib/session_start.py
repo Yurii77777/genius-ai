@@ -19,6 +19,13 @@ def main():
             cfg = json.load(f)
     except (OSError, ValueError):
         cfg = {}
+    env_file, shim = os.environ.get("CLAUDE_ENV_FILE"), os.path.join(ROOT, "bin", "shim")
+    if env_file and os.path.isdir(shim):              # gh picks its account by the repo (bin/shim/gh)
+        try:
+            with open(env_file, "a", encoding="utf-8") as f:
+                f.write(f"export PATH='{shim}':\"$PATH\"\n")
+        except OSError:
+            pass
     lines = []
     lang, gender = cfg.get("language"), cfg.get("gender")
     if lang in LANGUAGES and gender in ("female", "male"):

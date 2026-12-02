@@ -256,9 +256,21 @@ def r_git(words: List[str], env: Dict[str, str], cwd: str) -> List[Action]:
     return out
 
 
+def gh_bin() -> str:
+    """bin/shim/gh of this install (it picks the account by the repo), else plain gh."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    try:                                             # the root-owned copy knows the install by root.path
+        with open(os.path.join(here, "root.path"), encoding="utf-8") as f:
+            root = f.read().strip()
+    except OSError:
+        root = os.path.dirname(os.path.dirname(here))
+    shim = os.path.join(root, "bin", "shim", "gh")
+    return shim if os.access(shim, os.X_OK) else "gh"
+
+
 def pr_base(cwd: str, ref: str, repo: str, env: Dict[str, str]) -> Tuple[str, str]:
     """(base branch, owner/repo) of a pull request, asked from gh. ("", repo) when gh cannot say."""
-    args = ["gh", "pr", "view"] + ([ref] if ref else []) + (["-R", repo] if repo else []) + \
+    args = [gh_bin(), "pr", "view"] + ([ref] if ref else []) + (["-R", repo] if repo else []) + \
            ["--json", "baseRefName,url", "-q", '.baseRefName + " " + .url']
     try:
         r = subprocess.run(args, capture_output=True, text=True, timeout=8, cwd=cwd if os.path.isdir(cwd) else None,
@@ -523,6 +535,42 @@ def recognise(command: str, cwd: str, depth: int = 0) -> List[Action]:
                     [Action(kind, UNKNOWN, cwd, "", " ".join(words)[:200]) for rx, kind in FALLBACK if rx.search(" ".join(words) + " ")]
         out += found
         previous = name
+    return out
+
+
+def argvs(command: str, depth: int = 0) -> Optional[List[List[str]]]:
+    """Every simple command of a shell command as its words, wrappers dropped, `bash -c`, `eval`, $( … ) and ` … `
+    read through; a here-document is text. None when the shell syntax is broken. For guards that must tell a
+    command that is run from the same words inside a quoted argument."""
+    if depth > 4:
+        return []
+    body = HEREDOC.sub(lambda m: m.group(0).split("\n", 1)[0], command or "")
+    body, inner = substitutions(body)
+    out: List[List[str]] = []
+    for sub in inner:
+        got = argvs(sub, depth + 1)
+        if got is None:
+            return None
+        out += got
+    commands = simple_commands(body)
+    if commands is None:
+        return None
+    for words, _ in commands:
+        words, _, _ = unwrap(words)
+        if not words:
+            continue
+        name = os.path.basename(words[0])
+        script = ""
+        if name in SHELLS and "-c" in words[1:] and words.index("-c") + 1 < len(words):
+            script = words[words.index("-c") + 1]
+        elif name == "eval":
+            script = " ".join(words[1:])
+        if script:
+            got = argvs(script, depth + 1)
+            if got is None:
+                return None
+            out += got
+        out.append(words)
     return out
 
 

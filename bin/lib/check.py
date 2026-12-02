@@ -179,19 +179,15 @@ def setup_and_projects(network):
         elif not network or not shutil.which("gh"):
             say(OK, g, f"{name}: in place ({repo}; GitHub not asked)")
         else:
-            code, text = run("gh", "repo", "view", repo, "--json", "name", "-q", ".name", timeout=12)
-            if code == 0:
+            import ghuser
+            login = ghuser.login_for(repo)
+            if login:
+                say(OK, g, f"{name}: in place, GitHub answers for {repo} through the account «{login}» (bin/shim/gh picks it)")
+            elif ghuser.reads(repo):
                 say(OK, g, f"{name}: in place, GitHub answers for {repo}")
-            elif code == 124:
-                say(WARN, g, f"{name}: GitHub did not answer in time for {repo}", "check the network, then run the check again")
             else:
-                other = gh_account_for(repo)
-                if other:
-                    say(WARN, g, f"{name}: the active gh account cannot read {repo}; the account «{other}» can",
-                        f"for work in this project: gh auth switch --user {other}")
-                else:
-                    say(BAD, g, f"{name}: no signed-in gh account can read {repo}",
-                        "sign in with the account that owns it, in a terminal: gh auth login")
+                say(BAD, g, f"{name}: no signed-in gh account can read {repo}",
+                    "sign in with the account that owns it, in a terminal: gh auth login")
 
 
 def tools(network):

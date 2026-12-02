@@ -1,0 +1,24 @@
+#!/bin/bash
+# gh, with the account chosen by the repo. First on PATH for the coordinator's own calls and for every worker.
+# It finds which signed-in account can read the repo of this call (bin/lib/ghuser.py), gives that account's token
+# to this one gh process, and runs the real gh. The active account is never switched; no token is stored.
+# git uses it too, as the credential helper of each project clone: `gh auth git-credential`.
+self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+root=$(cd "$self/../.." && pwd -P)
+real=
+IFS=: read -r -a dirs <<<"$PATH"
+for d in "${dirs[@]}"; do
+  [ -n "$d" ] && [ -x "$d/gh" ] || continue
+  [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$self" ] && continue
+  real="$d/gh"
+  break
+done
+[ -n "$real" ] || { echo "gh is not installed (brew install gh)" >&2; exit 127; }
+if [ -z "${GH_TOKEN:-}" ] && [ "${1:-}" != auth ] || { [ "${1:-}" = auth ] && [ "${2:-}" = git-credential ] && [ -z "${GH_TOKEN:-}" ]; }; then
+  login=$(GENIUS_REAL_GH="$real" /usr/bin/python3 -I "$root/bin/lib/ghuser.py" login "$PWD" "$@" 2>/dev/null)
+  if [ -n "$login" ]; then
+    token=$("$real" auth token --user "$login" 2>/dev/null)
+    [ -n "$token" ] && export GH_TOKEN="$token"
+  fi
+fi
+exec "$real" "$@"

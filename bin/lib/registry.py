@@ -130,6 +130,17 @@ def project_of(cwd: str, tool_name: str = "") -> str:
     return tool_name if (cwd == root or cwd.startswith(root + os.sep)) else ""
 
 
+def wire(clone: str) -> None:
+    """Make git in this clone (and its worktrees) take GitHub credentials from bin/shim/gh: the account that can
+    read the repo, not whichever account is active."""
+    shim = os.path.join(ROOT, "bin", "shim", "gh")
+    if not os.path.exists(shim):
+        return
+    key = "credential.https://github.com.helper"
+    subprocess.run(["/usr/bin/git", "-C", clone, "config", "--local", "--replace-all", key, ""], capture_output=True)
+    subprocess.run(["/usr/bin/git", "-C", clone, "config", "--local", "--add", key, f"!'{shim}' auth git-credential"], capture_output=True)
+
+
 def add(source: str, name: str = "") -> Tuple[bool, str]:
     """Clone a repo into projects/<name> and register it. `source` is a git URL or a folder that holds a repo."""
     local = os.path.realpath(os.path.expanduser(source)) if not re.match(r"^[a-z][a-z0-9+.-]*://|^[^/\s]+@[^/\s]+:", source) else ""
@@ -165,6 +176,7 @@ def add(source: str, name: str = "") -> Tuple[bool, str]:
     if r.returncode:
         return False, "⛔ git could not clone it: " + (r.stderr.strip().split("\n")[-1] if r.stderr.strip() else "no reason given") + \
                       "\n   A private repo of another account: check which account can read it (bin/genius check)."
+    wire(target)
     mode = "direct-PR" if url else "local-only"
     os.makedirs(os.path.dirname(REGISTRY), exist_ok=True)
     fresh = not os.path.exists(REGISTRY)

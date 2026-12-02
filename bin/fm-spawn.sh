@@ -7881,6 +7881,11 @@ fi
 # kill switch below it is an export statement, so it survives a compound raw
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
+# gh picks its account by the repo (bin/shim/gh, bin/lib/ghuser.py): a worker in a repo that another signed-in
+# account owns reads and writes it without anybody switching the active account. A PATH entry, never a token.
+if [ -x "$FM_ROOT/bin/shim/gh" ]; then
+  LAUNCH="export PATH=$(shell_quote "$FM_ROOT/bin/shim"):\$PATH; $LAUNCH"
+fi
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
 # When the live-harness gate has exported DISABLE_AUTOUPDATER into this spawn's
 # own environment, carry it into the launch command text so Claude Code's

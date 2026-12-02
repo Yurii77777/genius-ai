@@ -86,7 +86,7 @@ def init():
     """A new, empty base with a new key of the owner. Never replaces one: a base that exists is left as it is."""
     src = os.path.join(os.path.dirname(os.path.realpath(__file__)), "kbkey.swift")
     if os.path.exists(KEY) or os.path.exists(os.path.join(DIR, "pub.pem")) or os.path.exists(DB) or LOCKED:
-        return f"⛔ a base exists: {DIR}\n   It is left as it is. Nothing was changed."
+        return f"✅ the knowledge base is already there: {DIR}\n   It is left as it is."
     if os.uname().sysname != "Darwin":
         return "⛔ macOS only: the owner's key lives in the Secure Enclave of a Mac."
     if subprocess.run(["/usr/bin/xcrun", "--find", "swiftc"], capture_output=True).returncode:

@@ -106,8 +106,10 @@ When every candidate is tight, preserve the captain's strongest-reasoning class 
 Break genuine evidence ties without array-order or harness bias.
 `quota-axi` owns how model or product windows relate to bounding account windows and remains data-only.
 Load `quota-array-dispatch` before choosing among a matched profile array or a Claude spawn's declared accounts; that skill is the single owner of the TOON-first spendPriority selection procedure.
-Run `bin/fm-dispatch-resolve.sh` directly on the written brief in the same turn, with no preflight, and on `clear` pass its `profile:` line to `fm-spawn`, or pass your reason to override as `--dispatch-override <reason>`, because `fm-spawn` refuses other flags without it; `ambiguous`, `escalate`, `error`, and off all mean the intake above, unchanged (contract: `docs/configuration.md` "Typed dispatch resolution").
-The generic effort fallback and its precedence are owned by `harness-adapters`: explicit captain and standing configured effort win; otherwise use low for well-understood explicit work, xhigh for ambiguous investigation or design, intermediate levels proportionally, and never max without explicit captain preference.
+Choose the profile with the script, not by your own judgment: after the brief is written, run `bin/genius dispatch <task-id> <kind>` in the same turn. You name only the kind of work, one word out of `bin/genius dispatch kinds`; the script takes the first usable profile of that kind's chain in `config/crew-dispatch.json`, skips what is switched off or not installed, records the choice, and prints the exact `fm-spawn` flags. Pass those flags unchanged: `fm-spawn` refuses any other without `--dispatch-override <reason>`, and an override is for a profile the captain named in their own words.
+When a provider runs out of limits or a program misbehaves, switch it off with `bin/genius dispatch off <name> -- <why>` and choose again; the chain moves to the next profile by itself. Tell the captain in one line what was switched off. Never ask which model to use while the chain still has a usable profile.
+When the script says nothing is left in the chain, or no kind fits the work, ask the captain one question: which model takes this.
+Effort comes from the profile, else from `default_effort` in the map. Never raise it above that without the captain's own word.
 Do not add model-specific versions of that policy.
 
 `secondmate-provisioning` owns secondmate harness pins and inherited local material, while `harness-adapters` owns the harness consequences.

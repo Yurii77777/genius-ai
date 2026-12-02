@@ -160,6 +160,8 @@ def reply(decision: str, reason: str) -> None:
 
 
 def hook() -> None:
+    if HERE != kb.LOCK and os.path.exists(os.path.join(kb.LOCK, "gate.py")):
+        return                                                  # the root-owned copy answers (system hooks): never twice
     try:
         h = json.load(sys.stdin)
     except ValueError:
