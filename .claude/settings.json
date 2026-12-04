@@ -44,6 +44,15 @@
         ]
       },
       {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/bin/fm-self-work-pretool-check.sh --claude"
+          }
+        ]
+      },
+      {
         "hooks": [
           {
             "type": "command",
@@ -102,6 +111,11 @@
           },
           {
             "type": "command",
+            "timeout": 3,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/day_hook.py\" 2>/dev/null || true"
+          },
+          {
+            "type": "command",
             "timeout": 20,
             "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" hook 2>/dev/null || true"
           }
@@ -144,6 +158,11 @@
             "type": "command",
             "timeout": 20,
             "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/know.py\" stop 2>/dev/null || true"
+          },
+          {
+            "type": "command",
+            "timeout": 10,
+            "command": "/usr/bin/python3 -I \"$CLAUDE_PROJECT_DIR/bin/lib/done_auto.py\" hook 2>/dev/null || true"
           }
         ]
       }
@@ -192,6 +211,24 @@
           }
         ]
       }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "Bash(bin/fm-wake-drain.sh)",
+      "Bash(bin/fm-peek.sh *)",
+      "Bash(bin/fm-crew-state.sh *)",
+      "Bash(bin/genius gate test *)",
+      "Bash(bin/genius gate list)",
+      "Bash(bin/fm-capacity.sh)",
+      "Bash(bin/fm-capacity.sh *)",
+      "Bash(bin/fm-tasks-axi.sh list *)",
+      "Bash(bin/fm-tasks-axi.sh show *)",
+      "Bash(bin/fm-tasks-axi.sh ready *)",
+      "Bash(treehouse status)",
+      "Bash(bin/genius dispatch kinds)",
+      "Bash(hc read *)",
+      "Bash(hc ls *)"
     ]
   }
 }

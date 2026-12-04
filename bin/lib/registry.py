@@ -12,7 +12,7 @@ never on the owner's own working folder. There is no second list.
 A project is told by its repo, not by a folder: a session in the clone, in a worker's worktree or in the owner's
 own working copy of the same repo all belong to the same project.
 
-The owner's settings (language, gender, voice) are in genius.config.json: read() and save().
+The owner's settings (language, gender, name, voice) are in genius.config.json: read() and save().
 Both files are personal and are not in git. Standard library only, Python 3.9.
 """
 import json
@@ -46,6 +46,17 @@ def read(config: str = CONFIG) -> dict:
     except ValueError:
         sys.exit(f"⛔ {config} is not valid JSON. Fix it by hand; nothing was changed.")
     return data if isinstance(data, dict) else {}
+
+
+NAME_MAX = 40
+
+
+def clean_name(raw) -> str:
+    """The assistant's name as the owner gave it: one line, no control characters, at most NAME_MAX characters."""
+    if not isinstance(raw, str):
+        return ""
+    one_line = " ".join("".join(c if c.isprintable() else " " for c in raw).split())
+    return one_line[:NAME_MAX].strip()
 
 
 def save(config: str = CONFIG, **changes) -> None:

@@ -697,8 +697,8 @@
 # events to a generated no-argv writer (handlers receive no argv, verified live),
 # and its control verbs ride the daemon REST API with the session id, port, and
 # credential recorded into task metadata after launch through
-# `polytoken sessions --format json`. The license dialog is a BLOCKER by captain
-# decision (2026-10-07): `--accept-license-terms` is never passed, and the
+# `polytoken sessions --format json`. The license dialog is a BLOCKER by policy:
+# `--accept-license-terms` is never passed, and the
 # readiness gate fails loudly on any first-start dialog the launch cannot get
 # past. bin/fm-polytoken-lib.sh owns every generated artifact and the verified
 # facts; .agents/skills/harness-adapters/references/harness/polytoken.md owns the
@@ -1298,7 +1298,7 @@ else
     case "$MODE" in
     direct-PR | local-only) ;;
     no-mistakes | no-mistakes-prod-only)
-      echo "error: no-mistakes is not part of this pipeline (cut on the owner's word, 2026-12-02: its review rounds burn tokens); use direct-PR or local-only" >&2
+      echo "error: no-mistakes is not part of this pipeline (its review rounds burn tokens); use direct-PR or local-only" >&2
       exit 1
       ;;
     *)
@@ -1690,6 +1690,7 @@ spawn_remote_secondmate() {
 
 BACKEND=
 ORCA_ABORT_CLEANUP=0
+HC_ABORT_CLEANUP=0
 ORCA_WORKTREE_ID=
 ORCA_TERMINAL=
 T3CODE_ABORT_CLEANUP=0
@@ -1826,6 +1827,22 @@ spawn_abort_cleanup() {
   if [ "$HERDR_PRESENTATION_ORDER_LOCK_HELD" = 1 ]; then
     HERDR_PRESENTATION_ORDER_LOCK_HELD=0
     fm_lock_release "$HERDR_PRESENTATION_ORDER_LOCK" || true
+  fi
+  # A fresh hc terminal this very launch created holds nothing but the shell
+  # whose `treehouse get` takes the slot. While no task record was published
+  # for it, a failed spawn closes exactly that terminal (the id the create
+  # response returned, checked against this task's labels) and nothing else.
+  if [ "$HC_ABORT_CLEANUP" = 1 ]; then
+    HC_ABORT_CLEANUP=0
+    if [ "$status" -ne 0 ] && [ -n "${T:-}" ] && [ "$RELAUNCH" -eq 0 ] &&
+      [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+      if fm_backend_kill hc "$T" "" "$W" 2>/dev/null; then
+        SPAWN_ENDPOINT_CLOSED=1
+        echo "closed the hc terminal $T this spawn of $ID created" >&2
+      else
+        echo "warning: could not close the hc terminal $T this spawn of $ID created; close it by hand" >&2
+      fi
+    fi
   fi
   if [ "$ORCA_ABORT_CLEANUP" = 1 ]; then
     ORCA_ABORT_CLEANUP=0
@@ -3132,7 +3149,7 @@ launch_template() {
   # prompt, and the generated one pins no model so `--model` stays
   # authoritative); `--prompt` submits the brief after the TUI attaches, so no
   # keyplane typing starts the work. `--accept-license-terms` is deliberately
-  # NEVER passed (captain decision 2026-10-07): the license dialog is a blocker
+  # NEVER passed (by policy): the license dialog is a blocker
   # that the readiness gate below fails loudly on, never something a fleet
   # spawn answers. The leading shell loop clears every foreign ORCA_*/FM_*
   # marker the pane actually carries at launch time (verified live: ORCA_*
@@ -4509,6 +4526,10 @@ if [ "$KIND" = ship ]; then
   [ "$MODE" = no-mistakes ] || STANDING_PR=auto
   BRIEF_PR=$(sed -n 's/^Delivery contract: mode=[^ ]*.*[[:space:]]pr=\([^ ]*\).*$/\1/p' "$BRIEF" | head -n 1)
   [ -n "$BRIEF_PR" ] || BRIEF_PR=auto
+  # pr=none is a per-task decision (the worker pushes its branch and opens no
+  # PR), never a registry binding, so it agrees with any standing posture of a
+  # direct-PR task.
+  [ "$BRIEF_PR" = none ] && [ "$MODE" = direct-PR ] && STANDING_PR=none
   if [ "$BRIEF_PR" != "$STANDING_PR" ]; then
     pr_scaffold="fm-brief.sh $ID $PROJ_NAME --mode $MODE"
     [ "$STANDING_FORGE" = none ] || pr_scaffold="$pr_scaffold --forge $STANDING_FORGE"
@@ -4517,11 +4538,11 @@ if [ "$KIND" = ship ]; then
     exit 1
   fi
   # Merge authority on a Gerrit forge is refused rather than quietly dropped, on
-  # the captain's decision of 2026-09-15: a Code-Review+2 is a positive
+  # a Code-Review+2 is a positive
   # attributed claim that a named human approved, and firstmate must not
   # manufacture one.
   if [ "$STANDING_FORGE" = gerrit ] && [ "$YOLO" = on ]; then
-    echo "error: --yolo on is refused for $ID: $PROJ_NAME is registered forge=gerrit, where yolo is inactive because a Code-Review+2 is a positive attributed claim that a named human approved and firstmate must not manufacture one (captain's decision 2026-09-15); spawn with --yolo off" >&2
+    echo "error: --yolo on is refused for $ID: $PROJ_NAME is registered forge=gerrit, where yolo is inactive because a Code-Review+2 is a positive attributed claim that a named human approved and firstmate must not manufacture one; spawn with --yolo off" >&2
     exit 1
   fi
   # An external review tool uploads its own snapshot, so this task must never
@@ -4705,6 +4726,37 @@ spawn_endpoint_hint() {
   else
     printf 'inspect window %s' "$T"
   fi
+}
+
+# spawn_pool_full_refusal <screen>: when the endpoint's screen carries
+# treehouse's own refusal that every slot of the pool is taken, print the
+# one-line reason (pool name, N/max, the finished tasks of this home that still
+# hold a slot) and succeed. Anything else fails and prints nothing.
+spawn_pool_full_refusal() {
+  local flat taken max meta mid mproj mwt last holders='' others=0
+  flat=$(printf '%s' "$1" | tr -s '[:space:]' ' ')
+  [[ $flat =~ all\ ([0-9]+)\ worktrees\ are\ in\ use ]] || return 1
+  taken=${BASH_REMATCH[1]}
+  max=$taken
+  if [[ $flat =~ max_trees\ =\ ([0-9]+) ]]; then
+    max=${BASH_REMATCH[1]}
+  fi
+  for meta in "$STATE"/*.meta; do
+    [ -f "$meta" ] || continue
+    mid=$(basename "$meta" .meta)
+    [ "$mid" != "$ID" ] || continue
+    mproj=$(sed -n 's/^project=//p' "$meta" | head -n 1)
+    mwt=$(sed -n 's/^worktree=//p' "$meta" | head -n 1)
+    [ "$mproj" = "$PROJ_ABS" ] && [ -n "$mwt" ] || continue
+    last=$(tail -n 1 "$STATE/$mid.status" 2>/dev/null | cut -d' ' -f1)
+    if [ "$last" = done ]; then
+      holders="${holders:+$holders, }$mid"
+    else
+      others=$((others + 1))
+    fi
+  done
+  printf 'the pool of %s is full (%s/%s); finished tasks that hold slots: %s; %s other task(s) of this home still work - tear down a finished task with bin/fm-teardown.sh <id> and spawn again' \
+    "$(basename "$PROJ_ABS")" "$taken" "$max" "${holders:-none}" "$others"
 }
 
 validate_spawn_worktree() { # <source> <inspect-target>
@@ -5414,6 +5466,7 @@ EOF
     # Local: one Herdr.app space per project (an explicit FM_HC_SPACE still wins).
     HC_TERMINAL=$(FM_HC_SPACE="${FM_HC_SPACE:-$(basename "$PROJ_ABS")}" fm_backend_hc_create_task "$HC_SES" "$W" "$PROJ_ABS") || exit 1
     T="$HC_SES:$HC_TERMINAL"
+    HC_ABORT_CLEANUP=1
     ;;
   orca)
     set +e
@@ -6189,6 +6242,10 @@ elif [ "$KIND" != secondmate ] && [ "$BACKEND" != orca ]; then
     for _ in $(seq 1 60); do
       p=$(spawn_current_path "$WT_TARGET" || true)
       [ -z "$p" ] || last_seen="$p"
+      if [ -z "$candidate" ] && pool_full_reason=$(spawn_pool_full_refusal "$(fm_backend_capture "$BACKEND" "$T" 60 "$W" 2>/dev/null || true)"); then
+        echo "error: treehouse get refused at once: $pool_full_reason" >&2
+        exit 1
+      fi
       if [ -n "$p" ] && spawn_worktree_isolated "$p"; then
         p_real=$(real_path_or_raw "$p")
         last_reason="it is an isolated worktree, but no second read agreed with it"
@@ -6933,7 +6990,7 @@ EOF
     exclude_path '.opencode/plugins/fm-busy-state.js'
     # The gate and the knowledge-base guard for this worker (bin/lib/gate.py): OpenCode has no hooks of Claude Code's
     # kind, so the same check rides a plugin that refuses a shell command before it runs. A worker has nobody to ask,
-    # so an action without the owner's decision is refused there and reported as needs-decision.
+    # so an action without the owner's answer is refused there and reported as needs-decision.
     if [ -f "$FM_ROOT/bin/lib/gate.py" ]; then
       if /usr/bin/python3 -I "$FM_ROOT/bin/lib/gate.py" opencode-plugin >"$WT/.opencode/plugins/genius-gate.js" 2>/dev/null; then
         exclude_path '.opencode/plugins/genius-gate.js'
@@ -7402,6 +7459,7 @@ preserve_relaunch_meta() {
   [ -z "$YOLO" ] || echo "yolo=$YOLO"
   [ -z "${BRANCH:-}" ] || echo "branch=$BRANCH"
   echo "tasktmp=$TASK_TMP"
+  [ "${BRIEF_PR:-auto}" != none ] || echo "pr_policy=none"
   [ -z "$BASE_BRANCH" ] || echo "base_branch=$BASE_BRANCH"
   [ -z "$UPSTREAM_CONSENT" ] || echo "upstream_consent=$UPSTREAM_CONSENT"
   # Read by bin/fm-dod-lib.sh's ready-report gate; absent on every other forge.
@@ -7584,6 +7642,7 @@ if [ "$SPAWN_TASK_SET_LOCK_HELD" = 1 ]; then
 fi
 "$SCRIPT_DIR/fm-home-summary-refresh.sh" --best-effort || true
 [ "$BACKEND" = orca ] && ORCA_ABORT_CLEANUP=0
+[ "$BACKEND" = hc ] && HC_ABORT_CLEANUP=0
 
 sq_brief=$(shell_quote "$BRIEF")
 sq_turnend=$(shell_quote "$TURNEND")

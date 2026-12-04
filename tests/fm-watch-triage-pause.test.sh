@@ -128,6 +128,68 @@ test_nonterminal_stale_paused_absorbed_then_resurfaced() {
   pass "a declared pause is absorbed on first sight, then re-surfaced as a recheck past the threshold, never wedge-escalated"
 }
 
+# A `paused:` line that claims a heavy-queue wait is checked against the queue
+# itself (heavy --json, FM_HEAVY_BIN). The queue here is a fake script and a
+# temporary directory; the real queue is never touched.
+# <mode>: present | absent | missing. Prints the watcher output to stdout, and
+# returns 0 when the watcher woke (exited), 1 when it kept absorbing.
+run_heavy_wait_case() {  # <case> <mode> <reason>
+  local name=$1 mode=$2 reason=$3 dir state fakebin out capture_file window sig pid heavy
+  dir=$(make_case "$name"); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture_file="$dir/pane.txt"
+  window="test:fm-heavyw"
+  printf 'idle, waiting in the queue' > "$capture_file"
+  printf 'window=%s\nkind=ship\n' "$window" > "$state/heavyw.meta"
+  printf 'paused: %s\n' "$reason" > "$state/heavyw.status"
+  sig=$(seen_sig "$state/heavyw.status"); printf '%s' "$sig" > "$state/.seen-heavyw_status"
+  printf '%s' "$(hash_text "idle, waiting in the queue")" > "$state/.hash-$(watch_window_key "$window")"
+  printf '1\n' > "$state/.count-$(watch_window_key "$window")"
+  export FM_FAKE_CREW_STATE='state: paused · source: status-log · waiting'
+  heavy="$dir/heavy"
+  case "$mode" in
+    present) printf '#!/bin/sh\necho %s\n' "'{\"holder\": null, \"holders\": [], \"waiting\": [{\"pid\": 1, \"who\": \"heavyw\"}]}'" > "$heavy" ;;
+    absent) printf '#!/bin/sh\necho %s\n' "'{\"holder\": null, \"holders\": [{\"pid\": 2, \"who\": \"other\"}], \"waiting\": []}'" > "$heavy" ;;
+    missing) heavy="$dir/no-such-heavy" ;;
+  esac
+  [ "$mode" = missing ] || chmod +x "$heavy"
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture_file" \
+    FM_FAKE_TMUX_CURRENT_COMMAND=zsh FM_HEAVY_BIN="$heavy" FM_HEAVY_WAIT_GRACE_SECS=0 \
+    FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" FM_PAUSE_RESURFACE_SECS=99999 FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" > "$out" &
+  pid=$!
+  HEAVY_CASE_OUT="$out"; HEAVY_CASE_WINDOW="$window"; HEAVY_CASE_STATE="$state"
+  if wait_poll_cycle "$state" "$pid"; then reap "$pid"; return 1; fi
+  return 0
+}
+
+test_heavy_wait_in_queue_stays_quiet() {
+  run_heavy_wait_case heavy-present present 'waiting for the heavy queue' \
+    && fail "a worker that is in the heavy queue was woken: $(cat "$HEAVY_CASE_OUT")"
+  [ ! -s "$HEAVY_CASE_OUT" ] || fail "a worker in the heavy queue printed a wake"
+  pass "a worker declared in the heavy queue and present there stays quiet"
+}
+
+test_heavy_wait_absent_from_queue_wakes() {
+  run_heavy_wait_case heavy-absent absent 'waiting for the heavy queue' \
+    || fail "a worker missing from the heavy queue was not woken"
+  grep -F "stale: $HEAVY_CASE_WINDOW" "$HEAVY_CASE_OUT" >/dev/null || fail "no stale wake for the missing queue entry"
+  grep -F "the queue does not hold" "$HEAVY_CASE_OUT" >/dev/null || fail "the wake does not explain that the queue lacks the worker"
+  pass "a worker that says it waits for heavy but is not in the queue wakes the supervisor"
+}
+
+test_heavy_wait_unreadable_queue_stays_quiet() {
+  run_heavy_wait_case heavy-missing missing 'waiting for the heavy queue' \
+    && fail "an unreadable heavy queue produced a wake: $(cat "$HEAVY_CASE_OUT")"
+  [ ! -s "$HEAVY_CASE_OUT" ] || fail "an unreadable heavy queue printed a wake"
+  pass "an unavailable heavy queue leaves the watcher silent as before"
+}
+
+test_runner_queue_wait_is_not_a_heavy_claim() {
+  run_heavy_wait_case heavy-ci absent 'waiting for CI (runner queue)' \
+    && fail "a CI queue wait was checked against the heavy queue: $(cat "$HEAVY_CASE_OUT")"
+  pass "a paused line about a CI runner queue is not a heavy-queue claim"
+}
+
 # Own background work is a declared wait using the same existing paused verb.
 # This intentionally keeps the first-sight alert, then uses the long cadence.
 # The backend/current-state fixtures are not live-harness evidence.
@@ -2088,4 +2150,8 @@ fm_test_run \
   test_silent_recheck_flag_on_wakes_when_the_agent_exited \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
-  test_paused_bg_job_until_timeout_rechecks_after_the_job_ends
+  test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \
+  test_heavy_wait_in_queue_stays_quiet \
+  test_heavy_wait_absent_from_queue_wakes \
+  test_heavy_wait_unreadable_queue_stays_quiet \
+  test_runner_queue_wait_is_not_a_heavy_claim

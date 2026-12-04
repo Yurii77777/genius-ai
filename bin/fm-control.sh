@@ -58,6 +58,13 @@
 #              Refused on t3code before anything is sent: T3's `/mcp` tools
 #              have no session stop (bin/fm-control-lib.sh
 #              fm_control_backend_exit_supported); interrupt ends its turn.
+#              On hc, an agent that cannot take a command - its composer is
+#              `unknown` or `pending-unproven`, or a dialog such as a usage
+#              limit's model switch holds the screen - is not typed into: the
+#              verb closes exactly that task's own terminal through the
+#              backend, proves it gone, reports `terminal-closed`, and never
+#              touches the worktree, branches or unlanded work (teardown's).
+#              Visibly pending text still refuses. Other backends still refuse.
 #   relaunch   Transactionally replace the running agent with a new one, in the
 #              SAME worktree - and the same endpoint whenever that endpoint
 #              still exists - on the same or a newly chosen
@@ -711,6 +718,25 @@ retire_busy_incarnation() {
 
 # do_exit: stop the running agent, preserving endpoint and worktree. Prints
 # `already-stopped`, `endpoint-gone`, or `stopped`.
+# close_stuck_terminal <why>: an agent that cannot take a command (its composer
+# is not proven empty, or a dialog such as a usage-limit model switch holds the
+# screen) is stopped by closing its own terminal instead of typing into it.
+# Only the hc backend is closed this way: its kill checks this task's labels and
+# proves the terminal absent, and the absence verdict is then read again. The
+# worktree, branches and unlanded work are never touched; that is teardown's.
+# Prints the outcome word; returns 1 when the backend is not hc.
+close_stuck_terminal() {
+  local why=$1 absence
+  [ "$BACKEND" = hc ] || return 1
+  fm_backend_kill hc "$T" "" "$LABEL" \
+    || die "task $ID cannot take an exit command ($why), and closing its hc terminal $T failed; close it by hand"
+  absence=$(fm_control_endpoint_absence_verdict "$BACKEND" "$T" "$META")
+  [ "${absence%%$'\t'*}" = gone ] \
+    || die "task $ID's hc terminal $T was closed ($why) but is not proven gone: ${absence#*$'\t'}"
+  echo "task $ID cannot take an exit command ($why); closed its hc terminal $T and verified it is gone. The worktree and any unlanded work are untouched." >&2
+  printf 'terminal-closed'
+}
+
 do_exit() {
   local state cmd hazard verdict composer_state cancel absence interrupt_result=not-needed dialog
   require_state_verified_backend exit
@@ -790,12 +816,17 @@ do_exit() {
   # rather than a function that subshell sourced.
   if [ -s "${FM_COMPOSER_DIALOG_SINK:-}" ]; then
     dialog=$(cat "$FM_COMPOSER_DIALOG_SINK")
+    close_stuck_terminal "it is blocked on a prompt: $dialog" && return 0
     refuse_blocking_prompt "$dialog"
   fi
   case "$composer_state" in
     empty) ;;
     pending)
       die "task $ID's composer visibly holds pending text; refusing to type the $cmd exit command because it would concatenate onto that text. Clear or submit the pending text, then retry '$VERB'"
+      ;;
+    unknown|pending-unproven)
+      close_stuck_terminal "its composer state is '$composer_state', not proven empty" && return 0
+      die "task $ID's composer state is '$composer_state', not proven empty; refusing to type the $cmd exit command because it could concatenate onto existing text. Clear the composer, then retry '$VERB'"
       ;;
     *)
       die "task $ID's composer state is '$composer_state', not proven empty; refusing to type the $cmd exit command because it could concatenate onto existing text. Clear the composer, then retry '$VERB'"

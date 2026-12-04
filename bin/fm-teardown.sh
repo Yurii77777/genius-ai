@@ -346,6 +346,13 @@
 # Opt-in config/record-export-root delegates the record archive transaction to
 # bin/fm-record-export.sh immediately before status, metadata, or inbox records
 # for the retiring task are removed. A failed commit retains those sources.
+# A local-only ship counts as landed when its commits are on the project's
+# default branch, the task's recorded base branch, or the home's delivery branch
+# from config/delivery-branch for that project (never the branch the project checkout happens to
+# stand on); a branch that exists in none of those places is skipped, never an
+# inspection failure.
+# A refusal is never silent: see teardown_record_refusal, which keeps the
+# refusal text in state/.teardown-refused-<id> and appends one `check` wake row.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -357,6 +364,76 @@ CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 SECONDMATE_REG="$DATA/secondmates.md"
 SUB_HOME_MARKER=".fm-secondmate-home"
 SUB_HOME_PARENT_MARKER=".fm-secondmate-parent"
+TEARDOWN_FIRST_ARG=${1:-}
+# A refusal is never silent. Every stderr line this run prints is also kept in
+# a scratch file; when the run ends in a refusal (exit 1 with a REFUSED line)
+# teardown_record_refusal writes state/.teardown-refused-<id> (epoch and the
+# refusal text, until a teardown of the task finishes) and appends ONE
+# `check` wake row keyed teardown-refused-<id>, which the next wake drain
+# presents. The same refusal text again is the same news and wakes nobody. The
+# record is best effort and never changes the exit code. FM_TEARDOWN_REFUSAL_RECORD=0
+# turns it off.
+TEARDOWN_ERR_CAP=
+teardown_capture_stderr() {
+  [ "${FM_TEARDOWN_REFUSAL_RECORD:-1}" != 0 ] || return 0
+  command -v tee >/dev/null 2>&1 && command -v mktemp >/dev/null 2>&1 || return 0
+  TEARDOWN_ERR_CAP=$(mktemp "${TMPDIR:-/tmp}/fm-teardown-err.XXXXXX") || { TEARDOWN_ERR_CAP=; return 0; }
+  exec 2> >(tee -a "$TEARDOWN_ERR_CAP" >&2; : > "$TEARDOWN_ERR_CAP.done")
+}
+teardown_record_refusal() {  # <exit-code>
+  local rc=$1 cap=$TEARDOWN_ERR_CAP record reasons first tries=0 ID=${ID:-$TEARDOWN_FIRST_ARG}
+  [ -n "$cap" ] || return 0
+  # A refusal before the libraries are loaded still reaches the queue: load the
+  # two this record needs. A missing library leaves the durable record only.
+  if ! declare -F fm_wake_append_locked >/dev/null 2>&1; then
+    # shellcheck source=bin/fm-lock-lib.sh
+    . "$SCRIPT_DIR/fm-lock-lib.sh" 2>/dev/null || true
+    # shellcheck source=bin/fm-wake-lib.sh
+    . "$SCRIPT_DIR/fm-wake-lib.sh" 2>/dev/null || true
+  fi
+  record="$STATE/.teardown-refused-$ID"
+  # The stderr copy runs in its own process: drop our end of its pipe and
+  # wait, bounded, until it reports that it has written everything.
+  exec 2>/dev/null
+  while [ ! -e "$cap.done" ] && [ "$tries" -lt 60 ]; do
+    sleep 0.05
+    tries=$((tries + 1))
+  done
+  case "$ID" in ''|.*|*[!A-Za-z0-9._-]*) rm -f -- "$cap" "$cap.done"; return 0 ;; esac
+  [ -d "$STATE" ] || { rm -f -- "$cap" "$cap.done"; return 0; }
+  case "$rc" in
+    0|4) rm -f -- "$record" "$record.sent" ;;
+    1)
+      reasons=$(grep -E -A3 '^(REFUSED|error: teardown refused)' "$cap" | head -12 || true)
+      if [ -n "$reasons" ]; then
+        { printf 'at=%s\n' "$(date +%s)"; printf '%s\n' "$reasons"; } > "$record" 2>/dev/null || true
+        first=$(printf '%s\n' "$reasons" | head -1 | cut -c1-240)
+        # Decide "already told" and publish under the queue lock, so two
+        # refusals at once publish once. The sent marker is written only after
+        # the row is in the queue: a failed publish is tried again by the next
+        # refusal, never taken for delivered.
+        if declare -F fm_wake_append_locked >/dev/null 2>&1 && fm_lock_acquire_wait "$FM_WAKE_QUEUE_LOCK" 2>/dev/null; then
+          if [ "$(cat "$record.sent" 2>/dev/null || true)" != "$reasons" ] \
+            && fm_wake_append_locked check "teardown-refused-$ID" \
+              "check: teardown of $ID refused: $first (full text: state/.teardown-refused-$ID; the worker and its worktree are still up - fix the cause or get the captain's OK, then rerun bin/fm-teardown.sh $ID)" 2>/dev/null; then
+            printf '%s\n' "$reasons" > "$record.sent" 2>/dev/null || true
+          fi
+          fm_lock_release "$FM_WAKE_QUEUE_LOCK" || true
+        fi
+      fi
+      ;;
+  esac
+  rm -f -- "$cap" "$cap.done"
+}
+teardown_on_exit() {
+  local rc=$?
+  if declare -F teardown_release_locks >/dev/null 2>&1; then
+    teardown_release_locks "$rc" || true
+  fi
+  teardown_record_refusal "$rc" || true
+}
+teardown_capture_stderr
+trap teardown_on_exit EXIT
 # A missing `.` target is not a teardown result. Stock Bash 3.2 can abort it
 # into an EXIT trap whose status is 0, and a newer Bash can print the
 # diagnostic and continue into cleanup. Refuse by name before sourcing.
@@ -614,7 +691,7 @@ DESCENDANT_TASK_KINDS=()
 DESCENDANT_TASK_HOMES=()
 DESCENDANT_TREEHOUSE_LOCK_PATHS=()
 teardown_release_locks() {
-  local status=$? i
+  local status=${1:-$?} i
   if declare -F teardown_release_herdr_locks >/dev/null 2>&1; then
     teardown_release_herdr_locks || true
   fi
@@ -653,7 +730,6 @@ teardown_release_locks() {
   fm_lease_guard_release || true
   return "$status"
 }
-trap teardown_release_locks EXIT
 fm_lock_try_acquire "$CONTROL_LOCK" || {
   echo "error: another lifecycle action is already running for task $ID; nothing was changed" >&2
   exit 1
@@ -2199,6 +2275,56 @@ read_worktree_dirt() {
   dirty=$(printf '%s\n' "$dirty_raw" | grep -vE '^\?\? (\.claude/|\.fm-(grok|kimi)-turnend$)' || true)
 }
 
+# Where a local-only ship's work can land: the project's default branch, the
+# task's recorded base branch, and the home's delivery branch named in
+# config/delivery-branch (docs/configuration.md; a home that lands a project's
+# own work on a branch other than the default names it for that project). Never the branch the project
+# checkout happens to stand on: any open scratch branch would then count as
+# delivery. Sets LANDING_REFS to the refs that exist (local branch first, then
+# origin's copy) and LANDING_DESC to their branch names. Returns non-zero when
+# none exists. A name that resolves nowhere is skipped, so one missing branch can
+# never make the whole inspection fail; work is landed when ANY of these holds it.
+# The delivery branch config/delivery-branch names for THIS project: one
+# `<project>=<branch>` per line, <project> the project directory or its basename.
+delivery_branch_for_project() {
+  local line key value
+  [ -f "$CONFIG/delivery-branch" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in ''|'#'*) continue ;; *=*) ;; *) continue ;; esac
+    key=$(printf '%s' "${line%%=*}" | tr -d '[:space:]')
+    value=$(printf '%s' "${line#*=}" | tr -d '[:space:]')
+    if [ -n "$key" ] && [ -n "$value" ] && { [ "$key" = "$PROJ" ] || [ "$key" = "$(basename "$PROJ")" ]; }; then
+      printf '%s\n' "$value"
+      return 0
+    fi
+  done < "$CONFIG/delivery-branch"
+}
+LANDING_REFS=()
+LANDING_DESC=
+landing_refs() {
+  local name candidate seen=" " default_name delivery_name resolved
+  LANDING_REFS=()
+  LANDING_DESC=
+  default_name=$(default_branch 2>/dev/null) || default_name=
+  delivery_name=$(delivery_branch_for_project)
+  for name in "$default_name" "${BASE_BRANCH:-}" "$delivery_name"; do
+    [ -n "$name" ] || continue
+    case "$seen" in *" $name "*) continue ;; esac
+    seen="$seen$name "
+    resolved=
+    for candidate in "refs/heads/$name" "refs/remotes/origin/$name"; do
+      if git -C "$WT" rev-parse --verify --quiet "$candidate^{commit}" >/dev/null 2>&1; then
+        resolved=$candidate
+        break
+      fi
+    done
+    [ -n "$resolved" ] || continue
+    LANDING_REFS+=("$resolved")
+    LANDING_DESC=${LANDING_DESC:+$LANDING_DESC or }$name
+  done
+  [ "${#LANDING_REFS[@]}" -gt 0 ]
+}
+
 validate_worktree_teardown_safety() {
   local dirty unpushed_raw unpushed DEFAULT unmerged_raw unmerged branch
   [ -d "$WT" ] || return 0
@@ -2235,8 +2361,9 @@ validate_worktree_teardown_safety() {
   unpushed=$(printf '%s\n' "$unpushed_raw" | head -5)
 
   if [ -n "$unpushed" ] && [ "$MODE" = local-only ]; then
-    DEFAULT=$(default_branch) || { echo "REFUSED: cannot determine default branch for $PROJ; expected origin/HEAD, main, or master." >&2; return 1; }
-    if ! unmerged_raw=$(git -C "$WT" log --oneline HEAD --not "$DEFAULT" -- 2>/dev/null); then
+    landing_refs || { echo "REFUSED: cannot determine a landing branch for $PROJ; expected the project's default branch, the task's base branch, or config/delivery-branch to exist." >&2; return 1; }
+    DEFAULT=$LANDING_DESC
+    if ! unmerged_raw=$(git -C "$WT" log --oneline HEAD --not "${LANDING_REFS[@]}" -- 2>/dev/null); then
       if worktree_safety_blocked_by_lock "commits not on $DEFAULT"; then
         return "$TEARDOWN_WORKTREE_SAFETY_LOCK_BLOCKED"
       fi

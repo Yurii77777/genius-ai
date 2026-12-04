@@ -104,7 +104,12 @@ def substitutions(text: str) -> Tuple[str, List[str]]:
 
 def simple_commands(text: str) -> Optional[List[Tuple[List[str], bool]]]:
     """The command split into simple commands: [(words, is fed by a pipe)]. None when the shell syntax is broken."""
-    lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    text = text.replace("\n", " ; ")
+    # A file-descriptor copy (2>&1, >&-) names no file, and the number glued before a redirection (2>file) is no word:
+    # the lexer would hand both to the command as arguments, so `git push origin x 2>&1` read as pushes to 2 and 1.
+    text = re.sub(r"(?<![\w$}\]])\d*[<>]&(?:\d+|-)(?!\w)", " ", text)
+    text = re.sub(r"(?<![\w$}\]])\d+(?=[<>])", "", text)
+    lex = shlex.shlex(text, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""
     try:
@@ -605,6 +610,8 @@ def selftest() -> int:
             # push
             ("git push", [("push", "develop")]),
             ("git push origin main", [("push", "main")]),
+            ("git push origin main 2>&1; echo EXIT:${pipestatus[1]}", [("push", "main")]),
+            ("git push origin main 2>/tmp/err", [("push", "main")]),
             ("git push origin HEAD:release", [("push", "release")]),
             ("git push --force origin +feature/x:main", [("push", "main")]),
             ("git push origin :old-branch", [("push", "old-branch")]),

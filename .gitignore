@@ -24,3 +24,7 @@ voice/legacy/
 .DS_Store
 __pycache__/
 *.pyc
+
+# Written by `herdr-app check` into a mod folder
+herdr/*/gpui-kit.d.ts
+herdr/*/jsconfig.json

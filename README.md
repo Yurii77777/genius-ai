@@ -32,12 +32,13 @@ cd genius-ai
 bin/genius init
 ```
 
-Run `init` in a terminal: it asks questions. It goes through four steps, and each can be done again later:
+Run `init` in a terminal: it asks questions. It goes through five steps, and each can be done again later:
 
 | step | what it asks | again later |
 |---|---|---|
 | Knowledge base | nothing: it makes a new, empty base and a new key. It never replaces a base that exists | — |
 | Voice | voice or text only; the language and the voice, female or male; dictation with F5 | `bin/genius voice` |
+| Name | a name for the assistant, if you want one (empty answer: no name) | `bin/genius name` |
 | Style | the manner of the replies: Claude Code's own, or a style of this repo | `bin/genius style` |
 | Projects | the folder where your repos are, and which of them to attach | `bin/genius project …` |
 
@@ -248,7 +249,7 @@ A handoff and a brief always have the same four sections: Needs you · Done · R
 | what | where |
 |---|---|
 | the records, the key, the signed list | `~/Library/Application Support/genius-ai-pro/kb` |
-| your language, voice and gender | `genius.config.json` in this folder (not in git) |
+| your language, voice, gender and the assistant's name | `genius.config.json` in this folder (not in git) |
 | your projects: the list and the clones | `data/projects.md`, `projects/` in this folder (not in git) |
 | your style | `.claude/settings.local.json` in this folder (not in git) |
 | the voice models and their environment | `voice/models`, `voice/.venv`, `voice/tools` in this folder (not in git) |

@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
-# bin/genius init                           first setup, in a terminal: knowledge base → voice → style → your projects
+# bin/genius init                           first setup, in a terminal: knowledge base → voice → name → style → your projects
 # bin/genius check [--no-network]          what works, what is missing or broken, each with its fix; changes nothing
 # bin/genius voice                         voice or text only, the language, the voice (female / male), dictation
+# bin/genius name [<name>|none]            the name the owner gives the assistant (optional)
 # bin/genius style [<name>|default]         the manner of the replies
 # bin/genius project list | add <git url | folder> [--name n]     the projects: each one a clone in projects/
+# bin/genius panel [--json] | install [--layout]   the owner's panel in Herdr: focus, what waits for you, work, operations, done
+# bin/genius focus "<priority>" ... | hands-off "<text>" | done|drop <n> | clear   the owner's 1–3 priorities on the panel
+# bin/genius waits later <id|key> <when> | waits [list]   put one wait aside until a date: it leaves «Waits for you» and returns in the morning brief
+# bin/genius day close|open|status | day [--json] | done "<text>" [--project n]     what was finished today (the «Done today» shelf of the panel)
 # bin/genius dispatch kinds | <task-id> <kind> | off|on <name>     which program and model take a task, by the owner's map
-# bin/genius gate list | test "<command>" | allow|deny|ask <kind> [<project>|*] [<target>|*]     important actions: the owner's decisions
+# bin/genius gate list | test "<command>" | allow|deny|ask <kind> [<project>|*] [<target>|*]     important actions: the owner's answers
 # bin/genius know add"<text>" | drop <id>  written only after the owner's Touch ID
 # bin/genius know search "<question>" | list | stats | reembed
+# bin/genius models [--json]                what Claude, Codex and Ollama have left (the Herdr footer)
 cd "$(dirname "$0")/.." || exit 1
 case "${1:-}" in
   init)
@@ -18,10 +24,17 @@ case "${1:-}" in
     echo "— Projects —"
     exec /usr/bin/python3 -I bin/lib/registry.py offer ;;
   check) shift; exec /usr/bin/python3 -I bin/lib/check.py "$@" ;;
-  voice|style) exec /usr/bin/python3 -I bin/lib/setup.py "$@" ;;
+  voice|name|style) exec /usr/bin/python3 -I bin/lib/setup.py "$@" ;;
   project) shift; exec /usr/bin/python3 -I bin/lib/registry.py "$@" ;;
+  panel|focus|waits) exec /usr/bin/python3 -I bin/lib/panel.py "$@" ;;
+  day|done)
+    case "$1:${2:-}" in
+      day:close|day:open|day:status) shift; exec /usr/bin/python3 -I bin/lib/dayroll.py "$@" ;;
+    esac
+    exec /usr/bin/python3 -I bin/lib/day.py "$@" ;;
   dispatch) shift; exec /usr/bin/python3 -I bin/lib/dispatch.py "$@" ;;
   gate) shift; exec /usr/bin/python3 -I bin/lib/gate.py "$@" ;;
   know) shift; exec /usr/bin/python3 -I bin/lib/know.py "$@" ;;
-  *) sed -n '2,10p' "$0"; exit 2 ;;
+  models) shift; exec /usr/bin/python3 -I bin/lib/models.py "$@" ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

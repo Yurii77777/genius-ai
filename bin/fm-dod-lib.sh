@@ -215,8 +215,16 @@ fm_pr_text_valid() {  # <pr> <mode> <forge> <caller>
   case "$pr" in
     auto) return 0 ;;
     manual) ;;
+    none)
+      # The worker opens no PR: it pushes its branch and stops. Only a direct-PR
+      # ship on a plain forge takes it; local-only pushes nothing at all.
+      if [ "$mode" != direct-PR ] || [ "$forge" != none ]; then
+        echo "error: $caller: pr=none ships mode=direct-PR with no forge binding only" >&2
+        return 1
+      fi
+      return 0 ;;
     *)
-      echo "error: $caller: unknown PR-text posture '$pr' (expected auto or manual)" >&2
+      echo "error: $caller: unknown PR-text posture '$pr' (expected auto, manual or none)" >&2
       return 1 ;;
   esac
   if [ "$mode" != no-mistakes ]; then
@@ -643,6 +651,20 @@ EOF
       printf '%s\n' "$adapter"
       ;;
     direct-PR:*)
+      if [ "$pr" = none ]; then
+        cat <<EOF
+# Definition of done
+Delivery contract: mode=direct-PR$contract_forge$contract_consent pr=none
+Ship branch: $branch
+This task ships **direct-PR with no PR from you**: you push your branch and stop; someone else opens or does not open the PR.
+The task is complete only when committed on your branch and pushed to it.
+When it is implemented and committed, push your branch and do NOT open a PR.
+Then append \`done [at=<epoch>]: branch $branch pushed\` to the status file and stop.
+That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your branch; the check tests that commit, not merely that a branch moved.
+Do NOT run /no-mistakes. The configured merge authority decides what happens to the branch; firstmate relays the outcome.
+EOF
+        return
+      fi
       cat <<EOF
 # Definition of done
 Delivery contract: mode=direct-PR$contract_forge$contract_consent

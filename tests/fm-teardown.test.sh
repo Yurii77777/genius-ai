@@ -914,6 +914,222 @@ test_local_only_merged_to_local_main_allows() {
   pass "local-only worktree with work merged into local main is torn down (no regression)"
 }
 
+# The home lands its own work on a branch other than main (here v3), and the
+# project checkout has no local main at all. Teardown used to name the missing
+# main in `git log HEAD --not main`, fail, and misreport that as "cannot inspect".
+make_landing_on_other_branch_case() {
+  local name=$1 case_dir
+  case_dir=$(make_case "$name")
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "landed work"
+  git -C "$case_dir/project" checkout -q -b v3
+  git -C "$case_dir/project" branch -q -D main
+  printf '%s\n' "$case_dir"
+}
+
+test_local_only_landed_on_home_branch_without_local_main_allows() {
+  local case_dir rc
+  case_dir=$(make_landing_on_other_branch_case landed-on-v3)
+  printf '# the home lands on v3\nproject=v3\n' > "$case_dir/config/delivery-branch"
+  git -C "$case_dir/project" update-ref refs/heads/v3 "$(git -C "$case_dir/wt" rev-parse HEAD)"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "landed-on-v3: teardown should succeed when work is on the home's branch"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "landed-on-v3: teardown printed a REFUSED line"
+  pass "local-only work landed on the home's branch, with no local main, is torn down"
+}
+
+test_local_only_landed_on_task_base_branch_allows() {
+  local case_dir rc
+  case_dir=$(make_landing_on_other_branch_case landed-on-base)
+  git -C "$case_dir/project" checkout -q --detach
+  git -C "$case_dir/project" branch -q release-x "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  printf 'base_branch=release-x\n' >> "$case_dir/state/task-x1.meta"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 0 "$rc" "landed-on-base: teardown should succeed when work is on the task's base branch"
+  ! grep -q REFUSED "$case_dir/stderr" || fail "landed-on-base: teardown printed a REFUSED line"
+  pass "local-only work landed on the task's base branch is torn down"
+}
+
+test_local_only_unlanded_without_local_main_still_refuses_plainly() {
+  local case_dir rc
+  case_dir=$(make_landing_on_other_branch_case unlanded-on-v3)
+  printf '# the home lands on v3\nproject=v3\n' > "$case_dir/config/delivery-branch"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "unlanded-on-v3: teardown should refuse unlanded work"
+  grep -q "not yet merged into .*v3" "$case_dir/stderr" || fail "unlanded-on-v3: refusal does not name the landing branch"
+  ! grep -q "cannot inspect worktree" "$case_dir/stderr" || fail "unlanded-on-v3: refusal still misreports an inspection failure"
+  pass "local-only unlanded work with no local main is refused as unlanded, not as uninspectable"
+}
+
+# A refusal is never silent: it leaves a durable record and one wake row that
+# the next wake drain presents, so a worker that stays alive is noticed.
+test_refusal_leaves_a_durable_record_and_one_wake() {
+  local case_dir rc record
+  case_dir=$(make_case refusal-record)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "unlanded work"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 1 "$rc" "refusal-record: teardown should refuse"
+  grep -q REFUSED "$case_dir/stderr" || fail "refusal-record: the refusal text no longer reaches stderr"
+
+  record="$case_dir/state/.teardown-refused-task-x1"
+  [ -f "$record" ] || fail "refusal-record: no durable record at $record"
+  grep -q REFUSED "$record" || fail "refusal-record: the record does not hold the refusal reason"
+  [ "$(grep -c 'teardown-refused-task-x1' "$case_dir/state/.wake-queue")" = 1 ] \
+    || fail "refusal-record: expected exactly one wake row for the refusal"
+  awk -F '\t' '$3 == "check" && $4 == "teardown-refused-task-x1" { f = 1 } END { exit !f }' "$case_dir/state/.wake-queue" \
+    || fail "refusal-record: the wake row is not a check row keyed teardown-refused-task-x1"
+
+  # The same refusal again is the same news: one row, not two.
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  set -e
+  [ "$(grep -c 'teardown-refused-task-x1' "$case_dir/state/.wake-queue")" = 1 ] \
+    || fail "refusal-record: the same refusal woke the coordinator twice"
+  pass "a teardown refusal leaves a durable record and one wake row"
+}
+
+test_successful_teardown_clears_an_old_refusal_record() {
+  local case_dir rc
+  case_dir=$(make_case refusal-cleared)
+  write_meta "$case_dir" local-only ship
+  printf 'at=1\nREFUSED: old\n' > "$case_dir/state/.teardown-refused-task-x1"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" "refusal-cleared: a clean teardown should succeed"
+  [ ! -e "$case_dir/state/.teardown-refused-task-x1" ] \
+    || fail "refusal-cleared: a finished teardown left its old refusal record"
+  pass "a finished teardown removes its old refusal record"
+}
+
+# The branch the project checkout stands on is not a delivery branch: work that
+# only a scratch branch holds is not landed.
+test_local_only_work_on_a_scratch_checkout_branch_is_refused() {
+  local case_dir rc
+  case_dir=$(make_landing_on_other_branch_case scratch-checkout)
+  git -C "$case_dir/project" branch -q scratch-review "$(git -C "$case_dir/wt" rev-parse HEAD)"
+  git -C "$case_dir/project" checkout -q scratch-review
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "scratch-checkout: teardown must refuse work only a scratch branch holds"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "scratch-checkout: the task record was removed"
+  pass "work held only by the project checkout's scratch branch is refused"
+}
+
+# The wake row is published under the queue lock and counted as sent only after
+# it is in the queue: a queue that fails once is retried by the next refusal,
+# and refusals racing each other publish one row.
+test_refusal_wake_survives_a_failed_queue_and_is_not_duplicated_by_a_race() {
+  local case_dir i
+  case_dir=$(make_case refusal-queue-failure)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "unlanded work"
+  mkdir "$case_dir/state/.wake-queue"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  set -e
+  [ -f "$case_dir/state/.teardown-refused-task-x1" ] || fail "refusal-queue-failure: no durable record when the queue failed"
+  rmdir "$case_dir/state/.wake-queue" || fail "refusal-queue-failure: fixture queue directory is not empty"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  set -e
+  [ "$(grep -c 'teardown-refused-task-x1' "$case_dir/state/.wake-queue" 2>/dev/null || echo 0)" = 1 ] \
+    || fail "refusal-queue-failure: the refusal that failed to publish was not published again"
+
+  case_dir=$(make_case refusal-race)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "unlanded work"
+  for i in 1 2 3 4 5 6; do
+    run_teardown "$case_dir" > "$case_dir/stdout.$i" 2> "$case_dir/stderr.$i" &
+  done
+  wait
+  [ "$(grep -c 'teardown-refused-task-x1' "$case_dir/state/.wake-queue")" = 1 ] \
+    || fail "refusal-race: simultaneous identical refusals queued $(grep -c 'teardown-refused-task-x1' "$case_dir/state/.wake-queue") rows"
+  pass "a failed queue is retried and simultaneous refusals publish one wake row"
+}
+
+# A refusal that happens before teardown loads its libraries is recorded too.
+test_refusal_before_the_libraries_load_still_leaves_a_record_and_a_wake() {
+  local case_dir rc=0
+  case_dir=$(make_case early-refusal-record)
+  write_meta "$case_dir" local-only ship
+  prepare_teardown_source_copy "$case_dir"
+  rm -f "$case_dir/test-root/bin/fm-nm-run-lib.sh"
+  run_copied_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr" || rc=$?
+  expect_code 1 "$rc" "early-refusal-record: a missing source should refuse"
+  assert_grep "required source fm-nm-run-lib.sh" "$case_dir/state/.teardown-refused-task-x1" \
+    "early-refusal-record: the record does not hold the refusal"
+  [ "$(grep -c 'teardown-refused-task-x1' "$case_dir/state/.wake-queue" 2>/dev/null || echo 0)" = 1 ] \
+    || fail "early-refusal-record: expected one wake row for the early refusal"
+  pass "a refusal before the libraries load leaves a record and one wake row"
+}
+
+# config/delivery-branch is per project: another project's line never applies,
+# and a refusal that finds no landing branch names where to configure one.
+test_delivery_branch_of_another_project_does_not_apply() {
+  local case_dir rc
+  case_dir=$(make_landing_on_other_branch_case other-project-delivery)
+  printf 'other-project=v3\n' > "$case_dir/config/delivery-branch"
+  git -C "$case_dir/project" update-ref refs/heads/v3 "$(git -C "$case_dir/wt" rev-parse HEAD)"
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "other-project-delivery: another project's delivery branch must not count"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "other-project-delivery: the task record was removed"
+  pass "a delivery branch named for another project does not count"
+}
+
+test_refusal_without_any_landing_branch_names_the_config() {
+  local case_dir rc
+  case_dir=$(make_case no-landing-branch)
+  write_meta "$case_dir" local-only ship
+  wt_commit "$case_dir" "unlanded work"
+  git -C "$case_dir/project" checkout -q --detach
+  git -C "$case_dir/project" branch -q -D main
+  git -C "$case_dir/project" remote remove origin
+
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+
+  expect_code 1 "$rc" "no-landing-branch: teardown should refuse"
+  assert_grep "config/delivery-branch" "$case_dir/stderr" "no-landing-branch: the refusal does not name config/delivery-branch"
+  ! grep -q "project checkout's branch" "$case_dir/stderr" || fail "no-landing-branch: the refusal still names the checkout's branch"
+  pass "a refusal with no landing branch names config/delivery-branch"
+}
+
 # A merge-time cleanup request belongs to the detached cleanup that runs this
 # teardown: only that cleanup removes it, after its outcome report is saved, so
 # a cleanup that dies mid-teardown is still retried by the next park tick.
@@ -6634,6 +6850,16 @@ test_teardown_closes_a_gitlab_task_with_its_merge_request_url_as_a_note
 test_teardown_manual_backend_leaves_the_backlog_to_the_operator
 test_local_only_truly_unpushed_refuses
 test_local_only_merged_to_local_main_allows
+test_local_only_landed_on_home_branch_without_local_main_allows
+test_local_only_landed_on_task_base_branch_allows
+test_local_only_unlanded_without_local_main_still_refuses_plainly
+test_local_only_work_on_a_scratch_checkout_branch_is_refused
+test_delivery_branch_of_another_project_does_not_apply
+test_refusal_without_any_landing_branch_names_the_config
+test_refusal_leaves_a_durable_record_and_one_wake
+test_successful_teardown_clears_an_old_refusal_record
+test_refusal_wake_survives_a_failed_queue_and_is_not_duplicated_by_a_race
+test_refusal_before_the_libraries_load_still_leaves_a_record_and_a_wake
 test_teardown_leaves_the_merge_cleanup_request_to_its_cleanup
 test_landed_on_other_origin_branch_with_stale_refs_allows
 test_refresh_failure_does_not_read_as_landed

@@ -2498,6 +2498,38 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
   printf '%s' "$declaration" > "$marker"
 }
 
+# A worker that declares `paused: ... heavy ...` says it waits for the heavy
+# queue. 0 when that claim is false: the queue is readable and holds the task
+# (<who> = the task id) neither as a slot holder nor as a waiter. The queue is
+# read through `heavy --json` (FM_HEAVY_BIN, default below). A missing or
+# unreadable queue, or a status line younger than FM_HEAVY_WAIT_GRACE_SECS (the
+# worker may not have entered the queue yet), answers 1, so the watcher behaves
+# as it did before this check.
+FM_HEAVY_BIN_DEFAULT="$SCRIPT_DIR/heavy"
+heavy_wait_missing() {  # <task> <status-age>
+  local task=$1 age=$2 line bin json verdict
+  [ "$age" -ge "${FM_HEAVY_WAIT_GRACE_SECS:-120}" ] || return 1
+  line=$(status_declared_wait_line "$STATE/$task.status")
+  status_declares_heavy_wait "$line" || return 1
+  bin=${FM_HEAVY_BIN:-$FM_HEAVY_BIN_DEFAULT}
+  [ -x "$bin" ] || return 1
+  if command -v timeout >/dev/null 2>&1; then json=$(timeout 10 "$bin" --json 2>/dev/null) || return 1
+  elif command -v gtimeout >/dev/null 2>&1; then json=$(gtimeout 10 "$bin" --json 2>/dev/null) || return 1
+  else json=$("$bin" --json 2>/dev/null) || return 1
+  fi
+  verdict=$(printf '%s' "$json" | python3 -I -c '
+import json, sys
+task = sys.argv[1]
+try:
+    q = json.load(sys.stdin)
+    names = [h.get("who") for h in q["holders"]] + [w.get("who") for w in q["waiting"]]
+except Exception:
+    sys.exit(2)
+print("absent" if task not in names else "present")
+' "$task" 2>/dev/null) || return 1
+  [ "$verdict" = absent ]
+}
+
 # Absorb a stale pane under a declared external-wait pause (paused:) or a
 # dead-agent captain-held transfer. Non-overdue waits re-surface every
 # PAUSE_RESURFACE_SECS; an overdue pause opens a keyed blocked decision and stays
@@ -2543,6 +2575,14 @@ handle_paused_stale() {  # <window> <task> <hash>
   if [ -f "$STATE/$task.review-park" ]; then
     triage_log "absorbed stale (parked on review, watched by fm-park.sh tick): $win"
     return 0
+  fi
+  # A claimed heavy-queue wait the queue does not hold: wake once per declaration.
+  if heavy_wait_missing "$task" "$age" \
+    && [ "$(cat "$STATE/.heavy-missing-$key" 2>/dev/null || true)" != "$declaration" ]; then
+    reason="stale: $win (says it waits for the heavy queue, but the queue does not hold $task; check whether it left the queue)"
+    fm_wake_append stale "$win" "$reason" || exit 1
+    printf '%s' "$declaration" > "$STATE/.heavy-missing-$key"
+    wake "$reason"
   fi
   pause_age=$(status_pause_age "$last" "$age" "$now")
   if status_is_paused "$last" && status_pause_is_overdue "$last" "$pause_age" "$now"; then
@@ -4432,6 +4472,20 @@ EOF
       touch "$STATE/.last-check"
       wake "$reason"
     fi
+    # Opt-in release of a scout whose report is delivered (config/auto-release;
+    # bin/fm-auto-release.sh owns the contract). Only a refused release prints.
+    release_out=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-auto-release.sh" tick 2>/dev/null) || true
+    if [ -n "$release_out" ]; then
+      reason="check: auto-release: $(printf '%s' "$release_out" | paste -sd ';' - | sed 's/;/; /g')"
+      touch "$STATE/.last-check"
+      wake "$reason"
+    fi
+    # Treehouse pool hygiene (bin/fm-pool-hygiene.sh owns the contract): at most
+    # once per interval it starts one detached pass that destroys idle disposable
+    # slots and records its own wake, so this tick prints nothing.
+    FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CONFIG_OVERRIDE="$CONFIG" \
+      "$SCRIPT_DIR/fm-pool-hygiene.sh" tick >/dev/null 2>&1 || true
     touch "$STATE/.last-check"
     [ -z "$pr_register_reason" ] || wake "$pr_register_reason"
     if [ -n "$contribution_check_output" ]; then

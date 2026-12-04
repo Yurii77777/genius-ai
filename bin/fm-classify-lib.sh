@@ -123,7 +123,14 @@ FM_CLASSIFY_PAUSED_VERB_DEFAULT='paused'
 # shellcheck disable=SC2034 # Read by the watcher and daemon (fm-watch.sh, fm-supervise-daemon.sh), not this lib.
 FM_PAUSE_RESURFACE_SECS_DEFAULT=14400
 # Maximum age for an undated pause before stale handling asks for a decision.
-FM_PAUSE_UNDATED_MAX_SECS_DEFAULT=86400
+# One hour: a worker that cannot say when its wait clears is asked about it the
+# same hour, not the next day (2026-11-28: four workers slept 1-4 hours unseen).
+FM_PAUSE_UNDATED_MAX_SECS_DEFAULT=3600
+# How long past its own `until` a dated pause may run before it is overdue.
+# Its own knob, apart from the recheck cadence above: the cadence answers "how
+# often to look at a wait that is still declared", this answers "how late may a
+# wait be against the time it named itself".
+FM_PAUSE_OVERDUE_GRACE_SECS_DEFAULT=600
 
 # fm_utc_iso_to_epoch <YYYY-MM-DDTHH:MM[:SS]Z>: the one portable UTC ISO 8601
 # reader shared by the declared-wait vocabulary and the away-posture record
@@ -345,6 +352,16 @@ status_is_paused() {  # <status-line>
   [ "$verb" = "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" ]
 }
 
+# 0 if a `paused:` line declares a wait on the heavy queue (the reason names the
+# word "heavy"). A pure read of the line, like status_is_paused; a reason that
+# only mentions a CI or runner queue never matches.
+status_declares_heavy_wait() {  # <status-line>
+  local line=$1 reason
+  status_is_paused "$line" || return 1
+  reason=${line#*:}
+  printf '%s\n' "$reason" | grep -Eiq '(^|[^[:alnum:]_])heavy([^[:alnum:]_]|$)'
+}
+
 # 0 if a status line's leading verb is the verified captain-held transfer verb.
 # The same pure verb read as status_is_paused, and the discriminator a supervisor
 # needs once a declared wait has already been recognized: the two declarations get
@@ -460,7 +477,9 @@ status_pause_is_overdue() {  # <status-line> <age-seconds> <now-epoch> -> succes
   local until undated_max=${FM_PAUSE_UNDATED_MAX_SECS:-$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT}
   case "$undated_max" in ''|0|*[!0-9]*) undated_max=$FM_PAUSE_UNDATED_MAX_SECS_DEFAULT ;; esac
   if until=$(status_paused_until "$1"); then
-    [ "$3" -gt "$(( until + ${FM_PAUSE_RESURFACE_SECS:-$FM_PAUSE_RESURFACE_SECS_DEFAULT} ))" ]
+    local grace=${FM_PAUSE_OVERDUE_GRACE_SECS:-$FM_PAUSE_OVERDUE_GRACE_SECS_DEFAULT}
+    case "$grace" in ''|*[!0-9]*) grace=$FM_PAUSE_OVERDUE_GRACE_SECS_DEFAULT ;; esac
+    [ "$3" -gt "$(( until + grace ))" ]
   else
     case "$1" in *[[:space:]][Uu][Nn][Tt][Ii][Ll]*) return 1 ;; esac
     [ "$2" -gt "$undated_max" ]
@@ -864,7 +883,7 @@ EOF
 # into it verbatim. So without a rule here, any writer could claim a reserved
 # key with an unrelated note, take the key over in this fold, and permanently
 # block the owner's close - leaving a decision nothing will ever resolve - or
-# clear the owner's decision with a bare resolution.
+# clear the owner's answer with a bare resolution.
 #
 # The rule is deliberately generic, so this fold needs no knowledge of any
 # particular owner: a reserved key may only be opened or closed by a line whose

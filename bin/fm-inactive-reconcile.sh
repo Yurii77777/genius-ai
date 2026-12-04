@@ -705,10 +705,20 @@ reconcile_direct_child_locked() { # <id> <meta> <secondmate-id-or-empty> <timeou
     fi
     return 0
   fi
+  # With config/auto-release, a finished worker that carries no PR is shown
+  # once: its pending receipt stays until acknowledged, but once the wake was
+  # published the next scans do not publish it again.
+  if [ -z "$pr" ] && [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/auto-release" ] \
+    && [ "$(record_value "$RECORD_PENDING" notice_emitted)" = 1 ]; then
+    return 0
+  fi
   record_phase_set "$RECORD_PENDING" presentation || return 1
   payload="inactive terminal outcome awaiting captain presentation: child=$id state=$state"
   [ -z "$pr" ] || payload="$payload pr=$pr"
-  queue_presentation "$RECORD_PENDING" "$fingerprint" "$payload" || true
+  if queue_presentation "$RECORD_PENDING" "$fingerprint" "$payload" \
+    && [ -z "$pr" ] && [ -e "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}/auto-release" ]; then
+    record_field_set "$RECORD_PENDING" notice_emitted 1 || true
+  fi
 }
 
 reconcile_direct_child() { # <id> <meta> <secondmate-id-or-empty> <timeout>

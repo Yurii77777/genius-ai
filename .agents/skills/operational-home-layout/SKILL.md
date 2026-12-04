@@ -37,7 +37,7 @@ A product file never holds a name, a login, a host, a path of this owner, or a f
 
 | path | what | who writes it | may an agent change it |
 |---|---|---|---|
-| `genius.config.json` | language, gender, voice | `bin/genius voice` | through that command only, never by hand |
+| `genius.config.json` | language, gender, name, voice | `bin/genius voice`, `bin/genius name` | through those commands only, never by hand |
 | `.claude/settings.local.json` | the chosen style; the owner's own permissions | `bin/genius style`, the owner | style: through the command; permissions: no |
 | `data/projects.md` | the list of projects and how each delivers | `bin/genius project add`; skill `project-management` | by that skill; `+yolo` only on the owner's word |
 | `projects/<name>/` | the clone of each project's repo | `bin/genius project add` | work happens in worktrees made from it, by workers |

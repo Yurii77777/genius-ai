@@ -1,11 +1,12 @@
 """The questions of the first setup. Each one can be asked again later; an answer changes only its own setting.
 
-    bin/genius init                 everything in order: knowledge base → voice → style → projects
+    bin/genius init                 everything in order: knowledge base → voice → name → style → projects
     bin/genius voice                voice or text only, the language and the voice (female / male), dictation
+    bin/genius name [<name>|none]   the name the owner gives the assistant (optional)
     bin/genius style [<name>|default]   the manner of the replies: Claude Code's own, or a style of this repo
 
 It asks in a terminal. Nothing is downloaded before it shows the size, the memory it needs, and gets a «yes».
-The answers go to genius.config.json (language, gender, voice; bin/lib/registry.py) and .claude/settings.local.json (outputStyle).
+The answers go to genius.config.json (language, gender, name, voice; bin/lib/registry.py) and .claude/settings.local.json (outputStyle).
 Both files are personal and are not in git.
 """
 import json
@@ -141,6 +142,36 @@ def voice():
     print("  ✅ voice on. In Claude Code:  «sound off» / «sound on»  turns it off and on.")
 
 
+# ---------------------------------------------------------------- name
+
+def set_name(raw):
+    """Save the name (cleaned: one line, at most registry.NAME_MAX characters). Empty or «none» → no name."""
+    name = "" if raw.strip().lower() in ("none", "-") else registry.clean_name(raw)
+    save(name=name)
+    return f"✅ name: {name}. It works from the next Claude Code session in this folder." if name else "✅ no name."
+
+
+def name(arg=None):
+    if arg is not None:
+        print(set_name(arg))
+        return
+    current = registry.clean_name(registry.read().get("name"))
+    print("\n— Name —")
+    print("The owner may give the assistant a name; it answers to it. Optional.")
+    try:
+        if current:
+            said = input(f"Name now: {current}. Enter keeps it, a new name changes it, «none» removes it: ")
+        else:
+            said = input("A name for the assistant (Enter — no name): ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+    if said.strip() or not current:
+        print("  " + set_name(said))
+    else:
+        print(f"  ✅ name: {current}")
+
+
 # ---------------------------------------------------------------- style
 
 def styles():
@@ -199,6 +230,8 @@ def main():
     a = sys.argv[1:]
     if a and a[0] == "style" and len(a) == 2:
         return style(a[1])
+    if a and a[0] == "name" and len(a) == 2:
+        return name(a[1])
     if not tty():
         sys.exit("This step asks questions: run it in a terminal, not through an agent.\n"
                  f"   cd {ROOT} && bin/genius {' '.join(a) or 'init'}")
@@ -206,13 +239,16 @@ def main():
         sys.exit("⛔ macOS only.")
     if a == ["voice"]:
         voice()
+    elif a == ["name"]:
+        name()
     elif a == ["style"]:
         style()
     elif a == ["init"]:
         voice()
+        name()
         style()
     else:
-        sys.exit("usage: bin/genius voice | style [<name>|default]")
+        sys.exit("usage: bin/genius voice | name [<name>|none] | style [<name>|default]")
 
 
 if __name__ == "__main__":

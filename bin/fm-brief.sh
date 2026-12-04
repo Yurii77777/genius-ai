@@ -86,6 +86,9 @@
 # writes the PR text itself with the pipeline's pr and ci steps skipped, and
 # records " pr=manual" on the Delivery contract line. bin/fm-dod-lib.sh's
 # fm_pr_text_valid owns where it is accepted: no-mistakes with no forge only.
+# `--pr none` is the task-side decision that the worker opens no PR: a direct-PR ship
+# with no forge pushes its branch and ends with `done: branch <name> pushed`, and the
+# Delivery contract line records " pr=none" (bin/fm-spawn.sh keeps it as pr_policy=none).
 # --shape names how a forge=gerrit task is published, and only `squash` - one
 # change - is accepted: `stack` is refused until a stack can be watched by its
 # membership pinned when its watch is armed, because the merge watch follows one
@@ -295,7 +298,7 @@ if [ "$KIND" = ship ]; then
   }
   case "$MODE" in
     direct-PR|local-only) ;;
-    no-mistakes) echo "error: no-mistakes is not part of this pipeline (cut on the owner's word, 2026-12-02: its review rounds burn tokens); use direct-PR or local-only" >&2; exit 1 ;;
+    no-mistakes) echo "error: no-mistakes is not part of this pipeline (its review rounds burn tokens); use direct-PR or local-only" >&2; exit 1 ;;
     *) echo "error: --mode must be one of direct-PR, local-only (got '$MODE')" >&2; exit 1 ;;
   esac
 elif [ "$MODE_SET" -eq 1 ]; then
@@ -457,6 +460,9 @@ STATUS_FILE=$(shell_quote "$STATE/$ID.status")
 # second mate's, runs only the append; the watcher capture is the backstop.
 STATUS_APPEND="echo \"{state} [at=<epoch>]: {one short line}\" >> $STATUS_FILE && { [ ! -e $(shell_quote "$CONFIG/fleet-ledger") ] || $(shell_quote "$FM_ROOT/bin/fm-fleet-ledger.sh") appended $(shell_quote "$CONFIG") $STATUS_FILE >/dev/null 2>&1 || true; }"
 INBOX_DIR=$(shell_quote "$STATE/$ID.inbox")
+# The crew journal (bin/fm-journal.sh): one honest end-of-task sentence per
+# worker, collected into one parseable file per day. One command, no extra turn.
+JOURNAL_LINE="Crew journal, optional: only if something in this task is worth it - a surprise, a dead end, plain luck, a place where the brief, the ticket and the code disagreed, or a limit of your own you ran into - run \`FM_HOME=$(shell_quote "$FM_HOME") $(shell_quote "$FM_ROOT/bin/fm-journal.sh") add $ID feedback \"{one to three sentences, in Ukrainian, first person}\"\` right before your final done, failed or blocked line (mid-task: tag doubt or mismatch). Say the concrete fact from inside the work that your status line will not carry, in your own words and shape. No blame, no apology, no praise; name luck as luck. If nothing like that happened, write nothing: an empty journal is an honest one."
 
 # The receive-and-ack half of the steering-inbox contract, included in every
 # scaffold kind. The record format, doorbell line, and re-ring ladder are
@@ -720,6 +726,7 @@ The report is the only thing that survives, so anything worth keeping must be in
    \`$STATUS_APPEND\`
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
    Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
+   $JOURNAL_LINE
    Each append wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on and the needs-decision/blocked/paused/done/failed states. No step-by-step
    FYI progress lines; firstmate reads your pane for that.
@@ -801,6 +808,7 @@ $RULE1
    \`$STATUS_APPEND\`
    States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
    Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
+   $JOURNAL_LINE
    Each append wakes firstmate, so report sparingly: only phase changes a supervisor
    would act on (setup done, bug reproduced, fix implemented, validation passed) and the
    needs-decision/blocked/paused/done/failed states. No step-by-step FYI progress lines;
@@ -829,8 +837,8 @@ A correction edits only the wrong text: do not run \`$FM_ROOT/bin/fm-ensure-agen
 $DOD
 EOF
 append_brief_include
-if [ "$PR_TEXT" = manual ]; then
-  echo "scaffolded: $BRIEF (ship, mode=$MODE pr=manual; replace {TASK} and {FIRSTMATE_SPEC})"
+if [ "$PR_TEXT" = manual ] || [ "$PR_TEXT" = none ]; then
+  echo "scaffolded: $BRIEF (ship, mode=$MODE pr=$PR_TEXT; replace {TASK} and {FIRSTMATE_SPEC})"
 elif [ "$FORGE" = none ]; then
   echo "scaffolded: $BRIEF (ship, mode=$MODE; replace {TASK} and {FIRSTMATE_SPEC})"
 elif [ "$FORGE" = gerrit ]; then

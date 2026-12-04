@@ -17,11 +17,20 @@ one clear question at a time in between.
 
 | mode | when | changes anything? |
 |---|---|---|
-| `close` | the owner ends the day | writes the handoff; stops only what this session started |
-| `open` | the owner starts a day or comes back | nothing: read-only |
+| `close` | the owner ends the day | `bin/genius day close` writes the day's record and the handoff; you stop only what this session started |
+| `open` | the owner starts a day or comes back | nothing but the day's marker: `bin/genius day open` |
 | `me` | the owner asks what waits for them, or what an item is about | nothing until the owner answers |
 
 With no mode named, choose by the owner's words. When they fit none, ask which of the three.
+
+## Who writes what
+
+`bin/lib/dayroll.py` (`bin/genius day close | open | status`) owns the day: when it starts, its record, the handoff and the morning brief.
+It reads records only: the focus, the done records, the operations, the fleet snapshot.
+Its header owns the rollover, the settings and the files.
+A hook (`bin/lib/day_hook.py`) opens a new day on the owner's first message and adds the brief to your context as `[day open] ...`.
+If nobody closed the day, the hook closes it first, as «closed automatically».
+Your part is the owner's words and the owner's answer, never a summary from your memory.
 
 ## Where the state comes from
 
@@ -108,82 +117,75 @@ Not «Needs you» at all — each belongs to another section:
 
 ## close — the end of the day
 
-1. **Collect.** Read the state from the sources above. Go through the whole visible session for three things that
-   get lost: questions to the owner that nobody answered, things you promised and did not do, and every task the
-   owner gave «for tomorrow» — keep the owner's own words for those.
-2. **Bring the work to a safe stop.** A worker you started finishes its step and saves it where it survives the
-   night: a commit on its branch, pushed when the project allows a push. Say where each one stopped.
-3. **Free the computer.** Stop the stacks, servers and browsers that this session started. Leave everything else
+1. **Bring the work to a safe stop.** A worker you started finishes its step and saves it where it survives the
+   night: a commit on its branch, pushed when the project allows a push. Note where each one stopped.
+2. **Free the computer.** Stop the stacks, servers and browsers that this session started. Leave everything else
    as it is and list what still runs.
-4. **Write the handoff.** If `state/handoff.md` exists, first move it to `state/handoff-<its date>.md`. Write the
-   new one from scratch:
-   - a title with the date and the time; the owner's closing words, as said;
-   - the four sections, grouped by project inside each; a project with problems first;
-   - **On this computer:** what you stopped, and what still runs;
-   - **In the owner's words:** things said today that sound like a standing rule, quoted exactly, each with the
-     ready line `/know <the quote>`. Do not rephrase and do not add your own. Only the owner writes the base.
-5. **Check it before you answer.** Every question to the owner is a full «Needs you» item, not a line somewhere
-   in the text. Every «Done» has its proof. Nothing in the handoff depends on this session's memory.
-6. **Answer** in a few lines: how many items wait for the owner, what runs overnight, where the handoff is.
+3. **Write the day.** Run `bin/genius day close --words "<the owner's closing words, as said>"`.
+   Put into the words every task the owner gave «for tomorrow», quoted. The script does the rest:
+   it moves an old `state/handoff.md` to `state/handoff-<its date>.md`, writes the new one with the four sections,
+   and writes the record of the day to `state/day/<date>.json`.
+   Every line of it has its source; a line with no source is not written.
+4. **Answer** in a few lines: how many items wait for the owner, what runs overnight, where the handoff is.
+   A question to the owner that nobody answered is an operation (`bin/genius ops add ... --ask`), not a line of text.
+   Things said today that sound like a standing rule go to the owner as the ready line `/know <the quote>`; only the owner writes the base.
 
 Close changes nothing else: no merge, no new work, no answer given for the owner.
+It does not clear the focus: the panel at night is not empty. The next morning does that.
 
-The shape of a handoff (a short one; a real one has more items):
+The shape of a handoff (the script writes it; a short one):
 
 ```
-# Handoff — Tue 2 Dec, written 21:40
-The owner at 21:35: «stop for today, we go on tomorrow».
+# Handoff - 2026-12-03 (2026-12-03T21:40:02+02:00)
+
+> the owner at 21:35: «stop for today, we go on tomorrow»
 
 ## Needs you
-### Shop
-1. https://github.com/acme/shop/pull/412 — «Cart keeps the items after login»
-   Asked: merge it into develop? … (the full item, as above)
-### Docs site
-Nothing waits for you here.
+- shop: Cart keeps the items after login - https://github.com/acme/shop/pull/412
 
 ## Done
-### Shop
-- Search page: merged, https://github.com/acme/shop/pull/409.
-- Hotfix of the login error: deployed, version 1.8.3 answers on /health.
+- shop hotfix of the login error deployed - state/done-2026-12-03.jsonl
 
 ## Running
-### Shop
-- Price import: stopped at «14 products have no price». Branch `fix/price-import`, last commit pushed.
-  To pick up: answer item 3 of Needs you, then start a worker on that branch.
+- docs: NP sync - state/ship-1.status
 
 ## Next
-### Docs site
-- New start page: waits for the texts from the supplier, promised by Friday 5 Dec.
-- For tomorrow, in the owner's words: «fix the order of products on the sale page, brands go in one block».
+- LW NP-PR - state/focus.json
 
-## On this computer
-Stopped: the shop dev stack, one browser. Still runs: nothing started by this session.
-
-## In the owner's words
-- «a release goes out only after six in the evening»      → /know a release goes out only after six in the evening
 ```
+
+An empty section keeps its heading and one sentence: «Nothing here.»
+The detail of a «Needs you» item (what is asked, why it waits, the options, your recommendation) is in the next section; give it when you walk the owner through the list.
 
 Bad lines that must not be in a handoff, and why:
 
 ```
-- Waiting for the owner's answer about the letter.   → a question as a line of text: it becomes a full Needs you item
+- Waiting for the owner's answer about the letter.   → a question as a line of text: it becomes an operation with --ask
 - The fix is in the release.                         → no proof: give the pull request or the version
 - Continue what we discussed about the cart.         → depends on this session's memory: say what exactly
 ```
 
 ## open — the start of a day
 
-1. Read `state/handoff.md`. With no handoff, build the brief from the live state alone and say that there was none.
-2. **Check every item against the live state.** A handoff is old the moment it is written. A pull request that
+1. The owner's first message of a new day already opened it: the hook put `[day open] ...` into your context.
+   Without it (the owner typed `/day open`, or the hook did not run), run `bin/genius day open`; it prints the same text.
+   It prints nothing new when today is open already: then read `state/handoff.md` and the live state.
+2. **Check every item against the live state.** A brief is old the moment it is written. A pull request that
    merged overnight, a question the owner already answered, a run that finished: move or drop the item and say
    what changed. Never present an item whose subject is already done.
 3. **Read what the night changed.** Load `session-start-recovery`: its section «What the night changed» lists what to
    look at and how to say it.
-4. Add what the live state shows and the handoff does not have.
-5. Give the brief: the four sections, one line per item. The details stay in the handoff.
+4. Give the brief: who closed yesterday, what is done, what is not finished (each with its link), what waited for the owner.
+   Then ask once: «what is today about?». Ask it also when the owner closed the day by hand: the frame is set every morning.
+5. **The owner's answer sets the day.** Up to three priorities: `bin/genius focus "<one>" "<two>"`.
+   The projects the day is about: `bin/genius focus frame <project> ... [--note "<why>"]`, for example a holiday in one project.
+   The panel folds the waits of the other projects into one line «out of focus · N» (a click opens it); nothing is lost and
+   the red stays on the list. The owner said nothing: leave the focus empty.
+   «As it was»: set the same priorities again from the brief.
 6. When «Needs you» is not empty, go on with `me`.
 
-Open is read-only. If the state suggests an action, name it in its section and leave it.
+Open writes only the day's marker and, at the owner's answer, the focus.
+If the state suggests an action, name it in its section and leave it.
 
 ## me — where the owner is needed
 
@@ -195,6 +197,10 @@ Open is read-only. If the state suggests an action, name it in its section and l
    Write it as a full «Needs you» item.
 3. **When the owner answers, act on it,** say in one line what you did, and give the next one.
    «Later» is an answer: the item goes to «Next» with its date or condition.
+   «Until Monday» is a command, not a note: run `bin/genius waits later <id|key> <when>` (for example `SHOP-123 пн`;
+   `<when>`: a weekday, «завтра», or YYYY-MM-DD). The wait leaves the panel's «Waits for you» until that date, shows as
+   the grey line «deferred · N», and comes back in the brief of that morning (`day open`). `bin/genius waits` lists them.
+   A key that names two waits is refused: ask which one.
 4. Go on, one at a time, until the list is empty. Then say so in one sentence.
 
 When the owner asks «what is this about» of one item, give that item again as a full «Needs you» item.

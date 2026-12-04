@@ -15,6 +15,8 @@ Start with the directory layout, then use the setting reference for the behavior
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
+| Releasing a finished scout without a manual teardown | [Auto release](#auto-release) |
+| Disk used by idle Treehouse slots | [Treehouse pool hygiene](#treehouse-pool-hygiene-configpool-hygiene) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
 ## FM_HOME
@@ -882,6 +884,19 @@ Either flag also lets `bin/fm-teardown.sh` accept a merged GitLab merge request,
 Both flags are home-local and not inherited by secondmate homes.
 The full behavior contract and command details are owned by [`bin/fm-park.sh`](../bin/fm-park.sh); the watcher calls its `tick` command on each check sweep.
 
+## Auto release
+
+The optional local, gitignored `config/auto-release` presence flag opts this home into releasing a finished scout without a manual teardown, beside `config/auto-land` and `config/park-on-review`.
+With the flag present, the watcher's check sweep runs `bin/fm-auto-release.sh tick`.
+The tick tears down, through `bin/fm-teardown.sh` and never with `--force`, a task whose newest crew-declared status is `done`, whose current state reads done, and whose empty captain-decision inventory `bin/fm-captain-hold.sh complete <id> --none` accepts.
+The task is a scout whose `data/<id>/report.md` exists, or a direct-PR ship worker whose brief says `pr=none` (`bin/fm-brief.sh --pr none`: it pushes its branch and opens no PR), which has no `pr=`, a clean copy, and a HEAD reachable from a remote-tracking ref.
+A teardown refusal stays a refusal and reaches the coordinator as one wake, once per distinct refusal text.
+A local-only ship worker and a ship worker with a PR of its own are not released by the flag.
+With the flag present, the inactive terminal outcome wake of a finished worker that carries no PR is published once and does not come back on later scans.
+With the file absent, the sweep runs no tick and the wake keeps its existing repeat behavior.
+The flag is home-local, is not inherited by secondmate homes, and takes effect on the next check sweep.
+The full contract is owned by [`bin/fm-auto-release.sh`](../bin/fm-auto-release.sh).
+
 ## PR registration scan (config/pr-register-scan)
 
 The optional local, gitignored `config/pr-register-scan` presence flag opts this home into recording, without the supervisor, each PR a task reports.
@@ -902,6 +917,40 @@ The optional local, gitignored `config/pr-degraded-watch` presence flag opts thi
 With the flag present, registration records a degraded/train baseline and each poll checks those states; repeated reports of the same transition remain silent.
 Without the flag, registration performs no baseline read, polls make no GitHub rollup or GitLab JSON, pipeline, or train reads, and the watcher ignores `degraded` and `ontrain` results while retaining the existing merged-PR wake.
 The flag is home-local, is not inherited by secondmate homes, and takes effect on the next check sweep.
+
+## Delivery branch (config/delivery-branch)
+
+A home that lands a project's local-only work on a branch other than the project's default, for example `v3`, names it in the optional local, gitignored `config/delivery-branch`: one `<project>=<branch>` per line, `<project>` the project directory or its basename, comments and blank lines ignored.
+`bin/fm-teardown.sh` counts a local-only ship's work as landed when its commits are on the project's default branch, on the task's recorded base branch, or on the branch named for that project.
+Another project's line never applies, and the branch the project checkout happens to stand on is never counted.
+Without a line only the default and the base branch count, as before.
+The file is home-local, is not inherited by secondmate homes, and is read at each teardown.
+
+## Treehouse pool hygiene (config/pool-hygiene)
+
+Idle Treehouse slots keep their dependencies and build output, so a fleet that works on many projects fills the disk with copies nobody uses.
+The watcher's check sweep therefore runs `bin/fm-pool-hygiene.sh tick`, which starts one detached pass at most once per interval.
+The pass is on by default and needs no flag.
+For every pool under the Treehouse root, under `<root>/.treehouse` (where a `--root` override puts them), and under the secondmate homes' local pools, it keeps at most `keep_available` available disposable slots, the most recently used ones, and destroys the rest.
+A pool whose newest slot was last used more than `idle_days` days ago, compared in seconds, loses every disposable slot.
+A slot's last use is the newest time of its git `HEAD`, index, and reflog; a slot Treehouse reports as in use or leased counts as used right now.
+The pass uses only `treehouse destroy` with its safe default and never an `--include-*` flag, so Treehouse itself skips every dirty, unmerged, in-use, owner-reserved, or leased slot.
+A slot that carries Firstmate's `.fm-slot-owner` mark, whichever home wrote it, or that a `state/*.meta` record of this home names as its worktree, is never destroyed.
+A secondmate home does not start a pass from the sweep: the root home's pass covers the shared root.
+A pass that freed space appends one wake row, `pool-hygiene: freed <N> GB (<pool> <n> GB, ...)`, with MB below a tenth of a gigabyte, which the next wake drain presents; a pass that freed nothing is silent.
+`bin/fm-pool-hygiene.sh run --dry` prints what a pass would free and destroys nothing.
+
+The optional local, gitignored `config/pool-hygiene` file holds one `key=value` per line, and every key is optional:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `1` | `0` turns the pass off. |
+| `keep_available` | `2` | Available disposable slots kept per pool. |
+| `idle_days` | `3` | Days without use after which a pool loses all its disposable slots. |
+| `interval_hours` | `6` | Minimum hours between two passes started by the sweep. |
+
+The settings are home-local, are not inherited by secondmate homes, and are read at each pass.
+The full contract is owned by [`bin/fm-pool-hygiene.sh`](../bin/fm-pool-hygiene.sh).
 
 ## Treehouse pool report (config/treehouse-pool-report)
 
@@ -1210,8 +1259,8 @@ The flag is a home-local supervision-noise preference and is not inherited by se
 ## Pause ceiling (config/pause-ceiling)
 
 The optional local, gitignored `config/pause-ceiling` presence flag opts this home into a default-off ceiling on declared `paused:` waits.
-With it present, a dated pause becomes overdue once more than `FM_PAUSE_RESURFACE_SECS` has passed since its `until` time.
-An undated pause becomes overdue once it is older than `FM_PAUSE_UNDATED_MAX_SECS` (default 86400 seconds), aged from its own `[at=]` stamp or, when the line has none, from the status file's last change.
+With it present, a dated pause becomes overdue once more than `FM_PAUSE_OVERDUE_GRACE_SECS` (default 600 seconds) has passed since its `until` time.
+An undated pause becomes overdue once it is older than `FM_PAUSE_UNDATED_MAX_SECS` (default 3600 seconds), aged from its own `[at=]` stamp or, when the line has none, from the status file's last change.
 An overdue pause appends one stable `blocked [key=paused-overdue-<task>]` decision to the task's status log, asking the captain to decide or release the wait, and raises one stale wake in place of the pause recheck.
 It never enters the wedge escalation ladder and never interrupts, kills, or tears anything down.
 The decision then stays quiet through pane churn and through resolutions of other keys, and closes when the worker appends a status event other than another `blocked:` line or a repeat of the same pause, or when a `resolved` line closes that key.

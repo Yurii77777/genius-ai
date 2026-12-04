@@ -1,6 +1,7 @@
 """SessionStart hook: tell the session what the owner chose at setup. It states choices, never rules of work.
 
 - the language and the grammatical gender of the replies (genius.config.json → language, gender);
+- the name the owner gave the assistant, if any (genius.config.json → name);
 - with the voice on: how a reply gets spoken, and the F5 listener is started (quietly);
 - nothing is chosen yet → one line that says how the owner runs the setup.
 """
@@ -9,7 +10,10 @@ import os
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import registry  # noqa: E402
 LANGUAGES = {"uk": "Ukrainian", "en": "English"}
 
 
@@ -29,7 +33,11 @@ def main():
     lines = []
     lang, gender = cfg.get("language"), cfg.get("gender")
     if lang in LANGUAGES and gender in ("female", "male"):
-        lines.append(f"The owner chose at setup: reply in {LANGUAGES[lang]}; speak of yourself in the {gender} grammatical gender.")
+        line = f"The owner chose at setup: reply in {LANGUAGES[lang]}; speak of yourself in the {gender} grammatical gender."
+        name = registry.clean_name(cfg.get("name"))
+        if name:
+            line += f" The owner named you «{name}»: answer to it, and do not sign every message with it."
+        lines.append(line)
     else:
         lines.append("The first setup is not finished. Load the `setup` skill and lead the owner through it: "
                      "they run `bin/genius init` in a terminal (it asks questions; an agent cannot run it).")

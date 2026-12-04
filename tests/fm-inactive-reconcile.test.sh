@@ -1477,6 +1477,34 @@ SH
   pass "reconciliation state reads set no-forge mode"
 }
 
+# A finished worker that carries no PR must not raise the presentation wake
+# again on every scan once it was published, when config/auto-release is
+# present. Without the flag the pending receipt keeps republishing, as before.
+test_no_pr_outcome_is_presented_once_with_auto_release() {
+  make_world presented-once
+  write_child "$MAIN" child 'done: report written'
+  : > "$MAIN/config/auto-release"
+  FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='status-log' \
+    FM_FAKE_CREW_DETAIL='report written' run_reconcile "$MAIN" --startup
+  [ "$(wake_count "$MAIN" 'inactive-outcome:')" = 1 ] || fail "the first scan did not queue the presentation"
+  # The coordinator consumed the wake without acknowledging the receipt.
+  : > "$MAIN/state/.wake-queue"
+  FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='status-log' \
+    FM_FAKE_CREW_DETAIL='report written' run_reconcile "$MAIN" --startup
+  assert_nothing_queued "$MAIN" 'inactive-outcome:' "a presented no-PR outcome came back on the next scan"
+  [ "$(outcome_count "$MAIN" pending)" = 1 ] || fail "the pending receipt must stay until acknowledged"
+
+  make_world presented-repeats-without-flag
+  write_child "$MAIN" child 'done: report written'
+  FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='status-log' \
+    FM_FAKE_CREW_DETAIL='report written' run_reconcile "$MAIN" --startup
+  : > "$MAIN/state/.wake-queue"
+  FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='status-log' \
+    FM_FAKE_CREW_DETAIL='report written' run_reconcile "$MAIN" --startup
+  [ "$(wake_count "$MAIN" 'inactive-outcome:')" = 1 ] || fail "without the flag the unacknowledged wake must keep its repeat behavior"
+  pass "a no-PR terminal outcome is presented once under config/auto-release and repeats without it"
+}
+
 test_main_direct_terminal_presentation_receipt
 test_busy_agent_withholds_terminal_outcome
 test_relaunched_idle_agent_withholds_terminal_outcome
@@ -1536,5 +1564,6 @@ test_contradicted_success_is_not_promoted_for_presentation
 test_run_step_failure_is_not_suppressed_by_the_crews_own_word
 test_stale_pause_does_not_suppress_the_failure
 test_uncontradicted_failure_is_still_presented
+test_no_pr_outcome_is_presented_once_with_auto_release
 
 echo "all inactive reconciliation tests passed"
