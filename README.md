@@ -4,9 +4,23 @@ A knowledge base for your coding agents that only you can write, with an optiona
 
 You state a rule once. A hook finds it and gives it to the agent at the moment it matters.
 An agent can read the base. It cannot add, change or remove a record: every record carries your signature,
-made with Touch ID by a key in the Secure Enclave of your Mac.
+made with Touch ID (or your Mac password) by a key in the Secure Enclave of your Mac.
 
 macOS only.
+
+## What it does
+
+- [Knowledge base](#use): rules and decisions that only you can write (Touch ID or your Mac password); hooks give them to an agent when they matter.
+- [Setup and check](#set-up): `bin/genius init` asks the questions once; `bin/genius check` shows what works and what does not.
+- [Projects](#your-projects): the repos you attach; workers work on clones, never in your own folder.
+- [Model map](#which-model-takes-which-work): a chain of agent programs and models per kind of work, with an off switch.
+- [Workers](#workers): agents started by the coordinator, each in its own worktree, each reporting back.
+- [Important actions](#important-actions): a merge, a push, a release or a delete runs only on your signed decision, or when you say yes.
+- [Panel in Herdr](#the-panel-in-herdr): your focus, what waits for you, who works, the heavy queue, session tickets, work done today.
+- [Day](#the-day-and-the-focus): `day close` and `day open` hand the work over from one day to the next.
+- [Heavy queue and load guard](#heavy-queue-and-load-guard): heavy runs take turns; local model work and quiet windows come first.
+- [Data guard](#data-guard): no command wipes Docker volumes or a protected database.
+- [Voice](#voice): spoken replies and F5 dictation, all on your Mac.
 
 ## Where the worker machinery comes from
 
@@ -19,7 +33,7 @@ the code is maintained here and does not follow firstmate's later changes.
 
 | what | why | how |
 |---|---|---|
-| A Mac with Touch ID (Apple silicon, or Intel with a T2 chip) | your key lives in the Secure Enclave | — |
+| A Mac with a Secure Enclave (Apple silicon, or Intel with a T2 chip); you confirm with Touch ID or your Mac password | your key lives in the Secure Enclave | — |
 | Xcode Command Line Tools | builds the small signing tool once | `xcode-select --install` |
 | Claude Code | runs the hooks | — |
 | Ollama with `bge-m3` (optional) | search by meaning, not only by exact words | `brew install ollama && ollama pull bge-m3` |
@@ -86,6 +100,9 @@ In a session of that project, its records come first.
   ] }
 ```
 
+The file is personal and not in git. Start from `docs/examples/crew-dispatch.json` and give each rule a short `kind`.
+`default` is a chain for work that fits no rule. A `harness` is the agent program: `claude`, `codex`, `opencode`, `pi`, `grok`, `cursor`, `gemini` or `kimi`.
+
 The coordinator names only the kind. A script chooses: the first profile of the chain whose program is installed
 and which is not switched off. It records the choice, and a worker cannot be started on anything else.
 
@@ -93,7 +110,25 @@ and which is not switched off. It records the choice, and a worker cannot be sta
 bin/genius dispatch kinds                         # the kinds and their chains
 bin/genius dispatch off codex -- limits ran out   # the chains skip it; the next profile is taken by itself
 bin/genius dispatch on codex
+bin/genius dispatch fix-login review              # choose a profile for task «fix-login», record it, print the spawn flags
+bin/genius models                                 # what Claude, Codex and Ollama have left
 ```
+
+A kind with no rule, or a chain with nothing left, is an error with the reason. Nothing is guessed.
+
+## Workers
+
+The coordinator is your Claude Code session in this folder. It does not write project code itself: it starts a worker.
+Each worker gets its own git worktree of a project, a brief, and a status file to report to.
+It never pushes or merges on its own word: the [gate](#important-actions) stops it, and it reports `needs-decision` instead.
+
+```sh
+bin/fm-spawn.sh <task-id> <project-dir> --mode direct-PR --yolo off     # start a worker (all options: the header of the script)
+bin/fm-fleet-view.sh                                                      # who works and what each one reports
+```
+
+The scripts, the skills they use and the documents that describe them are listed in `docs/scripts.md`.
+Their origin and licence are in «Where the worker machinery comes from».
 
 ## GitHub accounts
 
@@ -152,6 +187,81 @@ What the gate does not promise:
   every Claude Code session on this Mac, and puts its code out of an agent's reach.
 
 `bin/genius gate test "<command>"` shows what the gate would say about a command, and runs nothing.
+
+## The panel in Herdr
+
+Optional. Herdr is the terminal workspace the panel lives in.
+The panel is one read of your day, top to bottom:
+
+| shelf | what it shows |
+|---|---|
+| Focus | your 1-3 priorities, the «hands off» lines, and the day's frame: the projects the day is about. Rows of other projects are dimmed |
+| Waits for you | every decision a worker waits for and every pull request that waits for your merge; red when it names a failure or prod |
+| Who works | the coordinator, its workers and sub-agents, each with its state and the wait it declared («waits for CI, 12 min») |
+| Heavy queue | who runs a heavy command, who waits, and why no slot is free |
+| Session tickets | the tickets, pull requests and issues the coordinator worked with in this session |
+| Done today | what was finished today, including the pull requests merged today |
+
+```sh
+bin/genius panel install --layout       # copy the mod into Herdr and write the layout «genius» (the old layout is kept as .bak)
+bin/genius panel                        # the same panel as plain lines in a terminal; --json for scripts
+bin/genius focus "ship the checkout" "fix the blog build"    # your priorities (at most 3); also: done <n> | drop <n> | clear
+bin/genius focus frame shop blog --note "launch week"       # the day's frame; `frame clear` removes it
+bin/genius focus hands-off "shop stays as it is"
+bin/genius waits later <id> mon          # put one wait aside until a day: it leaves the shelf and returns in the morning brief
+```
+
+Project tags and the heavy command come from `config/panel.json` (personal, not in git).
+Two more mods are in `herdr/`: `genius-footer` (a status bar with CPU and RAM, the model and context of the active space, the usage limits of Claude, Codex and Ollama, and a 🔊/🔇 switch) and `genius-spaces` (the spaces list as tiles).
+`panel install` does not copy them: put them in Herdr's mods folder next to `genius-status`, with the same `root.json`.
+
+## The day and the focus
+
+A day is not the calendar date: it starts at 04:00 by default, so a message at 00:30 still belongs to the day before.
+The block `day` of `genius.config.json` changes the time zone, the rollover hour and the working days.
+
+```sh
+bin/genius day close         # end the day: writes the day's record and state/handoff.md
+bin/genius day open          # start the day: reads the handoff; waits you put aside that came due are offered
+bin/genius day status        # the day, and the settings in force
+bin/genius day               # what was finished today (the shelf «Done today»)
+bin/genius done "released v2" --project shop      # add one finished job by hand
+```
+
+The Stop hook adds finished work to the day by itself; `done` is for a correction.
+A message on a new day opens it by itself and shows the morning brief.
+The skill `/day` leads through all three modes (see «Skills»).
+
+## Heavy queue and load guard
+
+Tests, builds and browser runs of every worker share one Mac. `bin/heavy` makes them take turns:
+
+```sh
+bin/heavy <who> -- npm test          # wait for the turn, run, free the turn; exits with the command's code
+bin/heavy <who> --pg -- <command>    # a PostgreSQL-only run: its own pool of two slots
+bin/heavy --json                     # who runs now and who waits (the panel reads this)
+```
+
+Two heavy runs go at once when no local model work runs and at least 6 GB of memory is free; else one.
+While local model work runs (training, image generation, a loaded local model), none starts.
+The same holds inside a quiet window, for example a daily meeting:
+
+```json
+{ "load": { "quiet": [ { "from": "10:55", "to": "11:30", "tz": "Europe/Berlin", "days": "mon-fri", "why": "daily" } ] } }
+```
+
+Put it in `genius.config.json`. `python3 -I bin/lib/load.py` shows what runs now and the free memory.
+`load.py one-stack` allows a new stack only when none runs; `load.py normal` goes back.
+`load.py hook` is a Claude Code `PreToolUse` hook for Bash: it denies a command that starts containers, a dev server or a browser test run while the guard says no.
+It is not in the shipped settings: add it to your own, as the gate is added in `.claude/settings.json`.
+
+## Data guard
+
+`bin/lib/data_guard.py` is a `PreToolUse` hook for Bash. It refuses a command that wipes local data: `docker compose down -v`, `docker volume rm` or `prune`, `docker system prune`, `up -V`, the same with podman, and the same inside `bash -c`, `xargs`, inline Python or an npm script.
+It also refuses any client call (`psql`, `pg_dump`, …) against a protected database, and a start of the app containers that write into it.
+A protected database is named in `data/projects/<name>/project.json` under `"protected_db"`, for a project listed in `genius.config.json`.
+Stopping a stack (`docker compose stop`) is allowed. A wipe is your own act: the refusal prints the command for you to run yourself with `!`.
+`python3 -I bin/lib/data_guard.py selftest` checks the rules. Like the load hook, it is not in the shipped settings.
 
 ## Voice
 
