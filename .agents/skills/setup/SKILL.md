@@ -38,10 +38,12 @@ Say this when the owner asks what it is. Do not add a capability that is not in 
    cd <this folder> && bin/genius init
    ```
 
-2. Tell them the five steps in one line each, so nothing surprises them:
+2. Tell them the six steps in one line each, so nothing surprises them:
    - **Knowledge base** — asks nothing; makes an empty base and a key in the Mac's Secure Enclave.
    - **Voice** — shows what this Mac has and what the voice costs in disk and memory, then asks: voice or text
      only. With voice: four samples to hear, then dictation yes or no. Nothing is downloaded before a «yes».
+   - **Avatar** — right after the voice: two looks of the voice's character (female: cyan or pink; male: blue or bright
+     green). `bin/genius avatar` asks again.
    - **Name** — optional: the name the owner gives the assistant. An empty answer means no name; never suggest one.
    - **Style** — the manner of the replies: Claude Code's own, or one of the styles of this repo.
    - **Projects** — asks for the folder with their repos and which of them to add. Each one is cloned into
@@ -77,13 +79,14 @@ Good:
 Owner: how do I start?
 You:   One command, in a terminal (not here, it asks you questions):
            cd ~/tools/genius-ai && bin/genius init
-       It goes through five steps:
+       It goes through six steps:
        1. Knowledge base — asks nothing, makes an empty one with your key.
        2. Voice — shows the cost first (about 2 GB of disk and 1.5 GB of memory for Ukrainian), then asks
           «voice or text only». You can say text only and turn the voice on later.
-       3. Name — if you want to give me one; you may skip it.
-       4. Style — how I talk to you.
-       5. Projects — the folder with your repos, and which to attach.
+       3. Avatar — two colours of the face of the voice you chose.
+       4. Name — if you want to give me one; you may skip it.
+       5. Style — how I talk to you.
+       6. Projects — the folder with your repos, and which to attach.
        Tell me when it is through, and I check that everything is in place.
 ```
 
@@ -92,6 +95,7 @@ You:   One command, in a terminal (not here, it asks you questions):
 | the owner wants | they run |
 |---|---|
 | to turn the voice on, or change the voice | `bin/genius voice` (in a terminal) |
+| another look of the avatar | `bin/genius avatar` (in a terminal), or keys 1–4 in its window |
 | a name for the assistant, or another one | `bin/genius name` (in a terminal), or `bin/genius name <name>` / `bin/genius name none` |
 | another style | `bin/genius style` (in a terminal), or `bin/genius style <name>` / `bin/genius style default` |
 | more projects | `bin/genius project add <git url \| folder>` — this one you may run for them (skill `project-management`) |

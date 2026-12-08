@@ -1,25 +1,39 @@
 // genius-status — the owner's panel of genius-ai-pro on the Herdr screen, top to bottom:
 //   🎯 Focus          the owner's 1–3 priorities and the «не чіпаємо» lines (bin/genius focus)
 //   🙋 Waits for you  only what needs the owner: a captain hold, a PR ready for the merge; oldest first, a click opens
-//                     its link (the PR, or the report)
+//                     its link (the PR, or the report). Hidden by default: the footer's 🙋 N (mod genius-footer) shows
+//                     and hides it through shared("genius.waits.open"). While the avatar's own window is open
+//                     (state/avatar-window.pid, read through avatar/run status) the avatar says what waits in today's
+//                     focus: every minute `bin/genius nudge` picks the one phrase (or none) by the owner's limits and
+//                     voice/bin/speak says it, silent when the sound is off
 //   🎫 Session tickets Jira tickets, PRs and issues named in the coordinator's live session, the last first; a click opens one
+//                     Hidden while the avatar's window is open: with the avatar the owner works by voice, not by clicks
+//   📜 Today's feed   only while the avatar is open, under the pinned Focus: what happened today (panel.feed), newest
+//                     first; a click opens the row's PR, ticket or report. Herdr's left «Done today» block is hidden
+//                     meanwhile (layout.hide done) and shown again when the avatar closes
 //   ✅ Done today     and ⏱ the hours tracked of 8
 //   🏋 Heavy queue    (left column, under Who works) who holds a heavy slot, who waits for one, and why it stands
-//   Requests          questions of workers to the coordinator: folded, at the bottom (a click unfolds)
+//   (Requests, the questions of workers to the coordinator, are not in this panel: only section "requests" shows them)
 // The models' limits stay in the status bar (mod genius-footer). Spaces are Herdr's / genius-spaces' own block.
 // props.section: "panel" (all of it, the right column of the layout `genius`), or one shelf of the older layout:
 // "done" (Done today + hours), "requests", "tree" (Who works), "heavy" (the heavy queue).
 // Data: `bin/genius panel --json` of the folder named in root.json (bin/genius panel install writes it), every
-// minute and when state/ changes. Read-only: it writes nothing and types nothing anywhere.
+// minute and when state/ changes. It writes no files and types nothing in any terminal; the avatar's phrases are handed
+// to voice/bin/speak.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, watchFolder, appHome, agents, terminals, panes, run, theme, shared, setShared, props, notify, checking } from "herdr";
-import { words, focusRows, waitingRows, waitingSummary, ticketRows, doneRows, requestRows, newWaits, treeRows, heavyRows } from "./model.js";
+import { exec, readTextFile, watchFolder, appHome, agents, terminals, panes, spaces, run, theme, shared, setShared, props, notify, checking } from "herdr";
+import { words, focusRows, waitingRows, waitingSummary, ticketRows, doneRows, requestRows, newWaits, treeRows, heavyRows,
+  avatarState, feedRows, teamRows } from "./model.js";
 
 const KEY = "genius.panel";
+const WAITS_OPEN = "genius.waits.open";      // the footer's 🙋 N shows the list of what waits
+const DOCK_PX = 340;                         // this column's width without the avatar (layout `genius`)
+const FEED_SEEN = "genius.feed.seen";        // the feed rows clicked (this app run)
 const EVERY = 60 * 1000;
 const SOON = 10 * 1000;                      // state/ changes often: at most one read per 10 s
+const SAYS_AS = "genius-avatar";             // the avatar's speak session: its newer phrase replaces the older
 
 const openUrl = (url) => { if (url) exec("open", [url]); };
 
@@ -69,9 +83,77 @@ export default class GeniusPanel extends View {
         for (;;) {
           const paths = await watchFolder(dir);
           if (paths.some((p) => p === dir || /(focus\.json|\.status|done-[\d-]+\.jsonl)$/.test(p))) this.refresh(cx, SOON);
+          if (this.section === "panel" && paths.some((p) => p === dir || p.endsWith("/avatar-window.pid"))) this.readAvatar(cx);
         }
       });
+      if (this.section === "panel") {
+        this.readAvatar(cx);
+        cx.timer.every(EVERY, (cx) => this.nudge(cx));
+      }
     });
+  }
+
+  avatarOn() { return this.avatar === "on"; }
+
+  // Is the avatar window open? avatar/run status checks the pid in state/avatar-window.pid (alive, and GeniusAvatar).
+  // Read at start and whenever that file changes (the window opened, or it was quit from its own menu).
+  readAvatar(cx) {
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      let r;
+      try { r = await exec(`${this.root}/avatar/run`, ["status"], { cwd: this.root, timeout: 10000 }); } catch { return; }
+      const now = avatarState(r);
+      if (now === this.avatar) return;
+      this.avatar = now;
+      // «Done today» on the left says what the feed says: hidden while the avatar is open.
+      // The avatar's layout: the left sidebar goes (its spaces and Who works are 👥 the team, Done today is the feed),
+      // the terminal takes 60 % of the width and this column 40 % (avatar/run sizes the avatar to the same share).
+      // Closing the avatar gives the sidebar and the fixed column width back.
+      try {
+        if (now === "on") {
+          run("layout.hide", { id: "sidebar" });
+          run("layout.resize", { id: "work", weight: 60 });
+          run("layout.resize", { id: "genius", weight: 40 });
+        } else {
+          run("layout.show", { id: "sidebar" });
+          run("layout.resize", { id: "genius", px: DOCK_PX });
+        }
+      } catch {}
+      cx.notify();
+    });
+  }
+
+  // The avatar's reminder of this minute: bin/genius nudge keeps the limits and the state, this only says its phrase.
+  nudge(cx) {
+    const p = shared(KEY)?.panel;
+    if (!this.avatarOn() || !p || this.nudging) return;
+    this.nudging = true;
+    cx.spawn(async () => {
+      try {
+        const arg = JSON.stringify({ focus: p.focus, waiting: p.waiting, feed: (p.feed ?? []).slice(0, 40), mood: this.mood(p) });
+        const r = await exec(`${this.root}/bin/genius`, ["nudge", "--from-panel", arg], { cwd: this.root, timeout: 60000 });
+        if (r.code === 0) this.say(String(r.stdout ?? "").trim());
+      } catch {}
+      this.nudging = false;
+    });
+  }
+
+  // The hologram's color as a traffic light: red when something fell (a red wait, a stuck worker), amber when
+  // something new needs the owner (an agent asks, a wait that appeared today, a 🙋 of the feed not clicked yet),
+  // else calm (the look's own color). The 13 old waits do not count: an always-amber avatar says nothing.
+  mood(p) {
+    const today = new Date().toLocaleDateString("sv");
+    const waits = (p.waiting ?? []).filter((x) => !x.muted);
+    if (waits.some((x) => x.red) || (p.tree?.children ?? []).some((k) => k.state === "stuck")) return "red";
+    const asks = agents().some((a) => a.status === "blocked");
+    const fresh = waits.some((x) => x.since && new Date(x.since).toLocaleDateString("sv") === today);
+    const unseen = feedRows(p, shared(FEED_SEEN) ?? {}).some((r) => r.loud);
+    return asks || fresh || unseen ? "amber" : "calm";
+  }
+
+  // A phrase to the one voice of the machine; voice/bin/speak stays silent when the sound is off.
+  say(text) {
+    if (text && this.root && !checking()) exec(`${this.root}/voice/bin/speak`, ["--from", SAYS_AS, text]);
   }
 
   w() { return words(this.lang); }
@@ -88,7 +170,8 @@ export default class GeniusPanel extends View {
         if (r.code === 0) {
           const panel = JSON.parse(r.stdout);
           if (this.section === "panel") {
-            for (const x of newWaits(now.panel, panel).slice(0, 3)) notify({ title: `🙋 ${x.tag ? `${x.tag} · ` : ""}${x.text}`, body: x.question, level: "warning" });
+            const fresh = newWaits(now.panel, panel);
+            for (const x of fresh.slice(0, 3)) notify({ title: `🙋 ${x.tag ? `${x.tag} · ` : ""}${x.text}`, body: x.question, level: "warning" });
           }
           next = { panel, at: Date.now() };
         } else {
@@ -158,6 +241,44 @@ export default class GeniusPanel extends View {
   }
 
   // A click opens the ticket in the browser (macOS `open <url>`, the same way as a row of «Waits for you»).
+  // 👥 the team under the avatar: a chip per Herdr space (its workers live there), the dot its most urgent agent
+  // (red: someone asks you), the shown space raised; a click selects the space, the tip lists who works in it.
+  team(t, w) {
+    const rows = teamRows(spaces(), agents(), w);
+    const working = rows.reduce((n, r) => n + r.agents, 0);
+    const asks = rows.reduce((n, r) => n + r.asks, 0);
+    const head = h_flex().id("team-head").gap(6).items_center().text_size(10.5).text_color(t.dim)
+      .child(`👥 ${w.team} · ${working || w.team_free}`)
+      .when(asks > 0, (el) => el.child(div().flex_1()).child(div().text_color(t.blocked).child(`${asks} ${w.team_asks}`)));
+    const chips = h_flex().id("team-chips").flex_wrap().gap(5).children(rows.map((r) => h_flex().id(`tm-${r.id}`).gap(5).items_center()
+      .px(7).py(2).rounded(10).bg(r.active ? t.hover : t.raised).border(1)
+      .border_color(r.asks ? t.blocked : r.active ? t.accent : t.border)
+      .cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(r.tip).on_click(() => run("space.select", { id: r.id }))
+      .child(div().size(7).rounded(4).bg(t[r.color] ?? t.dim))
+      .child(div().text_size(11).font_semibold().text_color(r.agents || r.active ? t.foreground : t.muted).child(r.name))
+      .when(r.agents > 0, (el) => el.child(div().text_size(10.5).text_color(t.dim).child(String(r.agents))))));
+    return v_flex().id("team").flex_none().px(10).pt(6).pb(8).gap(5).border_t(1).border_b(1).border_color(t.border)
+      .child(head).when(rows.length > 0, (el) => el.child(chips));
+  }
+
+  // The day's feed under the pinned Focus (avatar open): a click opens the row's link and quiets a 🙋 row.
+  feed(t, w, p) {
+    const seen = shared(FEED_SEEN) ?? {};
+    const rows = feedRows(p, seen);
+    if (!rows.length) return [this.note(t, w.no_feed, t.dim)];
+    return rows.map((r) => r.away
+      ? h_flex().id(`fd-${r.key}`).px(12).py(3).gap(6).items_center().text_size(11).text_color(t.accent)
+        .child(div().flex_1().h(1).bg(t.border)).child(div().flex_none().child(r.text)).child(div().flex_1().h(1).bg(t.border))
+      : h_flex().id(`fd-${r.key}`).px(12).py(2).gap(6).text_size(12).when(r.fresh, (el) => el.bg(t.raised))
+      .when(Boolean(r.url), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+      .tooltip(r.url ? `${r.text}\n${w.open}: ${r.url}` : r.text)
+      .on_click(() => { if (r.url) openUrl(r.url); setShared(FEED_SEEN, { ...(shared(FEED_SEEN) ?? {}), [r.key]: true }); })
+      .child(div().flex_none().text_color(t.dim).child(r.time))
+      .child(div().flex_none().child(r.mark))
+      .when(Boolean(r.tag), (el) => el.child(div().flex_none().text_color(t.muted).child(r.tag)))
+      .child(div().flex_1().min_w(0).truncate().text_color(r.loud ? t.blocked : t.foreground).child(r.text)));
+  }
+
   tickets(t, w, p) {
     const rows = ticketRows(p);
     if (!rows.length) return [this.note(t, w.no_tickets, t.dim)];
@@ -249,7 +370,7 @@ export default class GeniusPanel extends View {
     // A shelf: its title stays put, only its list scrolls. Shelves share the height and
     // shrink when they do not fit; a shelf alone in its block takes the whole block.
     // In the right panel the long lists (what waits, the work) share what the short shelves leave.
-    const grows = (id) => this.section !== "panel" || id === "waiting" || id === "tickets";
+    const grows = (id) => this.section !== "panel" || id === "waiting" || id === "tickets" || id === "feed";
     const sec = (id, title, count, color, body) => {
       const open = !this.fold[id];
       if (!grows(id)) return [v_flex().id(`s-${id}`).flex_none().child(this.head(t, id, title, count, color)).when(open, (el) => el.children(body()))];
@@ -257,6 +378,9 @@ export default class GeniusPanel extends View {
         .child(this.head(t, id, title, count, color).flex_none())
         .when(open, (el) => el.child(v_flex().id(`sb-${id}`).flex_1().min_h(0).pb(4).overflow_y_scrollbar().children(body())))];
     };
+    // The avatar open: its window takes the top half of this column (avatar/run docks it there); under it the team and
+    // Focus take only the height of their rows, and the day's feed takes all the rest, right under Focus.
+    const docked = this.section === "panel" && this.avatarOn() && Boolean(p);
     let body;
     if (this.root === null) body = [this.note(t, w.noroot, t.blocked)];
     else if (!p) body = [this.note(t, w.loading)];
@@ -269,14 +393,18 @@ export default class GeniusPanel extends View {
     else {
       const waits = waitingSummary(p, w).inside;
       body = [
-        ...sec("focus", `🎯 ${w.focus}`, null, t.accent, () => this.focus(t, w, p)),
-        ...sec("waiting", `🙋 ${w.waiting}`, waits, waits ? t.blocked : t.done, () => this.waiting(t, w, p)),
-        ...sec("tickets", `🎫 ${w.tickets}`, ticketRows(p).length, t.accent, () => this.tickets(t, w, p)),
-        ...sec("requests", w.requests, requestRows(everyAgent()).length, t.dim, () => this.requests(t, w)),
+        ...(docked ? [] : sec("focus", `🎯 ${w.focus}`, null, t.accent, () => this.focus(t, w, p))),
+        ...(shared(WAITS_OPEN) ? sec("waiting", `🙋 ${w.waiting}`, waits, waits ? t.blocked : t.done, () => this.waiting(t, w, p)) : []),
+        // With the avatar open the owner works by voice: no shelf of tickets to click.
+        ...(this.avatarOn() ? [] : sec("tickets", `🎫 ${w.tickets}`, ticketRows(p).length, t.accent, () => this.tickets(t, w, p))),
+        ...(docked ? sec("feed", `📜 ${w.feed}`, (p.feed ?? []).length, t.accent, () => this.feed(t, w, p)) : []),
       ];
     }
     const errors = [...(data.error ? [data.error] : []), ...((p?.errors) ?? [])];
     return v_flex().size_full().bg(t.chrome)
+      .when(docked, (el) => el.child(div().id("avatar-dock").flex_none().h_1_2()).child(this.team(t, w))
+        .child(v_flex().id("focus-dock").flex_none().pb(4)
+          .children(sec("focus", `🎯 ${w.focus}`, null, t.accent, () => this.focus(t, w, p)))))
       .children(errors.map((e, i) => div().id(`err-${i}`).px(12).py(3).text_size(11).text_color(t.blocked).truncate().tooltip(e).child(`⚠️ ${e}`)))
       .child(v_flex().id(`body-${this.section}`).flex_1().min_h(0).pt(4).children(body));
   }

@@ -7,6 +7,15 @@
 // macOS only: elsewhere the two numbers are simply not shown.
 // From the genius-ai folder named in root.json (written by the installer), every 5 s too:
 //   voice  🔊/🔇 from genius.config.json → voice.enabled; a click runs voice/bin/speak on | off
+//   avatar 🧑/👤 next to it, a pair like 🔊/🔇: 🧑 the avatar's own window is open, 👤 (dimmed) it is closed
+//          (avatar/run start | stop). Two modes:
+//          only the voice, or the voice and the avatar (its mouth follows the voice, so no avatar without it):
+//          👤 with the voice off turns the voice on and opens the window; 🔇 closes the window too;
+//          👤/🧑 with the voice on opens or closes only the window. Its state is `avatar/run status` (the pid in
+//          state/avatar-window.pid), read at start and whenever state/ says that file changed; no polling.
+//   waits  🙋 N: what waits for the owner (the panel's read, shared("genius.panel"); muted rows of other projects
+//          are not counted), red when one of them is red; a click shows or hides the list in the panel
+//          (shared("genius.waits.open"); the panel keeps no shelf of its own for it)
 //   Claude model, context AND usage limits of the ACTIVE space's session (state/claude/<folder>.json),
 //          so a space on another account (CLAUDE_CONFIG_DIR) shows that account's limits; a space
 //          without an agent shows the latest report of any session (state/claude-status.json).
@@ -16,7 +25,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, agents, panes, theme, run, window, keys, exec, readTextFile, appHome } from "herdr";
+import { spaces, agents, panes, theme, run, window, keys, exec, readTextFile, appHome, watchFolder, checking, shared, setShared } from "herdr";
 
 const EVERY = 5000;
 const MODELS_EVERY = 60000;
@@ -47,6 +56,13 @@ export default class GeniusFooter extends View {
       const models = (cx) => this.readModels(cx);
       cx.timer.every(MODELS_EVERY, models);
       models(cx);
+      if (checking()) return;
+      this.readAvatar(cx);
+      const dir = `${this.root}/state`;
+      for (;;) {
+        const paths = await watchFolder(dir);
+        if (paths.some((p) => p === dir || p.endsWith("/avatar-window.pid"))) this.readAvatar(cx);
+      }
     });
     if (window()?.platform !== "macos") return;
     const probe = (cx) => cx.spawn(async (cx) => {
@@ -111,8 +127,6 @@ export default class GeniusFooter extends View {
     });
   }
 
-  // On: the voice server and Whisper load at once; ⏳ stays until the voice server answers (≈30 s),
-  // so the click never looks hung. Off: everything of the voice stops at once.
   // Where the agent of the active space runs: the focused agent's terminal, else the space's first agent.
   sessionFolder() {
     const space = spaces().find((s) => s.active);
@@ -121,25 +135,93 @@ export default class GeniusFooter extends View {
     return agent ? panes().find((p) => p.pane === agent.pane)?.cwd ?? null : null;
   }
 
-  toggleVoice(cx) {
-    if (this.voiceBusy) return;
-    const on = this.genius.voice;
+  // Voice on: the voice server and Whisper load at once; resolves when the voice server answers (≈30 s).
+  async voiceOn() {
     const speak = `${this.root}/voice/bin/speak`;
+    await exec(speak, ["on"], { cwd: this.root, timeout: 60000 });
+    for (let i = 0; i < 30; i++) {
+      const r = await exec("sh", ["-c", `sleep 3; "${speak}" status`], { cwd: this.root, timeout: 20000 });
+      if (r.stdout.includes("tts-server: loaded")) break;
+    }
+  }
+
+  // 🔊/🔇. Off closes the avatar too: its mouth has nothing to follow.
+  toggleVoice(cx) {
+    if (this.voiceBusy || this.avatarBusy) return;
+    const on = this.genius.voice;
     this.voiceBusy = true;
+    if (on) this.avatarBusy = true;
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await exec(speak, [on ? "off" : "on"], { cwd: this.root, timeout: 60000 });
-        for (let i = 0; !on && i < 30; i++) {
-          const r = await exec("sh", ["-c", `sleep 3; "${speak}" status`], { cwd: this.root, timeout: 20000 });
-          if (r.stdout.includes("tts-server: loaded")) break;
-        }
+        if (on) {
+          await exec(`${this.root}/voice/bin/speak`, ["off"], { cwd: this.root, timeout: 60000 });
+          await this.avatarRun("stop");
+        } else await this.voiceOn();
       } catch { /* shown by the next read */ }
       this.voiceBusy = false;
+      this.avatarBusy = false;
       this.readGenius(cx);
+      this.readAvatar(cx);
       cx.notify();
     });
   }
+
+  // `avatar/run <cmd>`; a failure is kept with its last line for the tooltip.
+  async avatarRun(cmd) {
+    let r;
+    try { r = await exec(`${this.root}/avatar/run`, [cmd], { cwd: this.root, timeout: 600000 }); } catch (e) { r = { code: 1, stderr: String(e?.message ?? e) }; }
+    this.avatarError = r.code === 0 ? null : (r.stderr || `exit ${r.code}`).trim().split("\n").pop();
+    return r.code === 0;
+  }
+
+  // Is the window open? `avatar/run status` checks the pid file (alive, and GeniusAvatar); a failed call is off.
+  readAvatar(cx) {
+    if (!this.root) return;
+    cx.spawn(async (cx) => {
+      let r;
+      try { r = await exec(`${this.root}/avatar/run`, ["status"], { cwd: this.root, timeout: 10000 }); } catch { return; }
+      const now = r?.code === 0 && String(r.stdout ?? "").trim() === "on";
+      if (now !== this.avatar) { this.avatar = now; cx.notify(); }
+    });
+  }
+
+  // 👤/🧑: open or close the window; with the voice off it turns the voice on first. The first start builds the app
+  // (a minute or more): ⏳ until the window is open.
+  toggleAvatar(cx) {
+    if (this.voiceBusy || this.avatarBusy || !this.root) return;
+    const open = this.avatar;
+    const voice = this.genius.voice;
+    this.avatarBusy = true;
+    this.voiceBusy = !open && !voice;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        if (open) await this.avatarRun("stop");
+        else {
+          const started = this.avatarRun("start");
+          if (!voice) { try { await this.voiceOn(); } catch { /* shown by the next read */ } this.voiceBusy = false; this.readGenius(cx); cx.notify(); }
+          await started;
+        }
+      } catch { /* shown by the next read */ }
+      this.voiceBusy = false;
+      this.avatarBusy = false;
+      this.readGenius(cx);
+      this.readAvatar(cx);
+      cx.notify();
+    });
+  }
+
+  avatarTip() {
+    const uk = this.genius.uk;
+    if (this.avatarError) return `${uk ? "Аватар не відкрився" : "The avatar did not open"}: ${this.avatarError}`;
+    if (this.avatarBusy) return uk ? "Аватар вмикається…" : "The avatar is starting…";
+    if (this.avatar) return uk ? "Аватар: вимкнути (голос лишається)" : "Avatar: turn off (the voice stays)";
+    return this.genius.voice
+      ? (uk ? "Аватар: увімкнути (окреме вікно, з голосом)" : "Avatar: turn on (its own window, with the voice)")
+      : (uk ? "Аватар: увімкнути (увімкне й голос)" : "Avatar: turn on (turns the voice on too)");
+  }
+
 
   // "Fable 5.2 · ctx 22% · 5h 40% · 7d 37%": the limits Claude Code reported last, the fullest decides the color.
   claude(t) {
@@ -173,6 +255,20 @@ export default class GeniusFooter extends View {
     return key ? `${key}  commands` : "commands";
   }
 
+  // 🙋 N of the footer: the panel's list of what waits, shown and hidden from here.
+  waits(t) {
+    const p = shared("genius.panel")?.panel;
+    if (!p) return null;
+    const rows = (p.waiting ?? []).filter((x) => !x.muted);
+    const red = rows.some((x) => x.red);
+    const open = Boolean(shared("genius.waits.open"));
+    const uk = this.genius.uk;
+    return div().id("waits").px(4).rounded(4).cursor_pointer().hover((st) => st.bg(t.hover))
+      .when(open, (a) => a.bg(t.raised)).text_color(red ? t.blocked : rows.length ? t.foreground : t.dim)
+      .tooltip(uk ? `Чекає на тебе: ${rows.length} — клік ${open ? "ховає" : "показує"} список` : `Waits for you: ${rows.length} — click ${open ? "hides" : "shows"} the list`)
+      .on_click(() => setShared("genius.waits.open", !open)).child(`🙋 ${rows.length}`);
+  }
+
   render(cx) {
     this.follow(cx);
     const t = theme();
@@ -195,11 +291,17 @@ export default class GeniusFooter extends View {
       .child(div().flex_1())
       .when(Boolean(this.claude(t)), (el) => el.child(this.claude(t)))
       .children(this.others(t))
+      .when(Boolean(this.waits(t)), (el) => el.child(this.waits(t)))
       .when(this.genius.voice != null, (el) => el.child(div().id("voice").px(4).rounded(4).cursor_pointer()
         .hover((st) => st.bg(t.hover)).text_color(this.genius.voice ? t.foreground : t.dim)
         .tooltip(this.genius.uk ? (this.genius.voice ? "голос і диктування увімкнено — клік вимикає" : "голос і диктування вимкнено — клік вмикає")
                                 : (this.genius.voice ? "voice and dictation on — click turns them off" : "voice and dictation off — click turns them on"))
-        .on_click((_e, cx) => this.toggleVoice(cx)).child(this.voiceBusy ? "⏳" : this.genius.voice ? "🔊" : "🔇")))
+        .on_click((_e, cx) => this.toggleVoice(cx)).child(this.voiceBusy ? "⏳" : this.genius.voice ? "🔊" : "🔇"))
+        .child(div().id("avatar").px(4).rounded(4).cursor_pointer().hover((st) => st.bg(t.hover))
+          .when(Boolean(this.avatar), (a) => a.bg(t.raised)).opacity(this.avatar || this.avatarBusy ? 1 : 0.45)
+          .text_color(this.avatar ? t.foreground : t.dim)
+          .tooltip(this.avatarTip()).on_click((_e, cx) => this.toggleAvatar(cx))
+          .child(this.avatarBusy ? "⏳" : this.avatarError ? "👤⚠️" : this.avatar ? "🧑" : "👤")))
       .when(Boolean(s), (el) => el
         .child(meter("cpu", "CPU", s.cpu, `${s.cpu}%`))
         .child(meter("ram", "RAM", 100 * s.used / s.total, `${s.used.toFixed(1)}/${Math.round(s.total)} GB`, pressure)))

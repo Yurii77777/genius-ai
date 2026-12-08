@@ -1,0 +1,109 @@
+#!/bin/zsh
+# avatar/run — the avatar window (avatar/GeniusAvatar).
+#   avatar/run [model.glb]          run it in this terminal
+#   avatar/run start [model.glb]    start it in the background; nothing happens when it already runs
+#   avatar/run stop                 quit it (SIGTERM, then SIGKILL after 3 s)
+#   avatar/run toggle [model.glb]   stop when it runs, start when it does not
+# The 🧑/👤 button of the Herdr footer (herdr/genius-footer) runs start, stop and status.
+#   avatar/run status               print "on" or "off"
+# The first start builds the binary (through bin/heavy when the home has it).
+# State: state/avatar-window.pid holds the pid while the window is open (the app writes it and removes it on quit);
+# a pid counts only while that process is alive and is GeniusAvatar. Log: state/avatar-window.log.
+#   GENIUS_HOME          the home whose voice/run/speaking.json drives the mouth and whose state/ keeps the pid (default: this repo)
+#   GENIUS_AVATAR_MODEL  the model, when no argument is given (default: the female character, then the male one,
+#                        of data/genius-avatar-abstract/model/; the window's key C switches between them)
+#   GENIUS_AVATAR_LOOK   the look it opens with: cyan or pink (female), blue or green (male), keys 1 2 3 4 in the window;
+#                        by default avatar.look of genius.config.json (bin/genius avatar), else by its gender: male → blue, otherwise cyan
+#   GENIUS_AVATAR_BIN    another binary (tests)
+self=${0:A}
+pkg=${self:h}/GeniusAvatar
+home=${GENIUS_HOME:-${self:h:h}}
+bin=${GENIUS_AVATAR_BIN:-$pkg/.build/release/GeniusAvatar}
+pidfile=$home/state/avatar-window.pid
+log=$home/state/avatar-window.log
+# The look chosen at setup (bin/genius avatar), else by the voice's gender.
+look=$(/usr/bin/python3 -c 'import json,sys; c=json.load(open(sys.argv[1])); print((c.get("avatar") or {}).get("look") or ("blue" if c.get("gender") == "male" else "cyan"))' "$home/genius.config.json" 2>/dev/null)
+[[ -n $look ]] || look=cyan
+look=${GENIUS_AVATAR_LOOK:-$look}
+
+cmd=run
+case ${1:-} in start|stop|toggle|status) cmd=$1; shift ;; esac
+dir=$home/data/genius-avatar-abstract/model
+if [[ -n ${1:-} ]]; then models=("$1")
+elif [[ -n ${GENIUS_AVATAR_MODEL:-} ]]; then models=("$GENIUS_AVATAR_MODEL")
+else models=("$dir/female.glb"); [[ -f $dir/male.glb ]] && models+=("$dir/male.glb")
+fi
+
+# The pid of the running window, or nothing.
+running() {
+  local pid
+  [[ -r $pidfile ]] || return 1
+  pid=$(<"$pidfile")
+  [[ $pid == <-> ]] && kill -0 "$pid" 2>/dev/null || return 1
+  [[ $(ps -p "$pid" -o comm= 2>/dev/null) == *GeniusAvatar ]] || return 1
+  print -r -- "$pid"
+}
+
+build() {
+  [[ -x $bin ]] && return 0
+  local b=(swift build -c release --package-path "$pkg")
+  if [[ -x $home/bin/heavy ]]; then "$home/bin/heavy" avatar -- "${b[@]}"; else "${b[@]}"; fi
+  [[ -x $bin ]] || { print -u2 "avatar/run: the build made no $bin"; return 1; }
+}
+
+# The window's arguments: every model, the voice run directory, the pid file, the look.
+argv() {
+  local m
+  reply=()
+  for m in $models; do reply+=(--model "$m"); done
+  reply+=(--voice-run "$home/voice/run" --pid-file "$pidfile" --look "$look")
+  # the width of Herdr's right column (layout `genius`, column `genius`): the avatar sits at its top, half its height
+  local w=$(/usr/bin/python3 -I -c 'import json,sys
+def f(n):
+    if n.get("id") == "genius": return (n.get("size") or {}).get("px")
+    return next((x for x in map(f, n.get("children") or []) if x), None)
+try: print(f(json.load(open(sys.argv[1]))) or "")
+except Exception: print("")' "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/layouts/genius.json" 2>/dev/null)
+  [[ $w == <-> ]] && reply+=(--dock-width "$w")
+  reply+=(--dock-share 0.5 --dock-width-share 0.4)   # the panel gives this column 40 % of Herdr's width
+}
+
+ready() {
+  build || return 1
+  [[ -f ${models[1]} ]] || { print -u2 "avatar/run: no model at ${models[1]}"; return 1; }
+  [[ $look == (cyan|pink|blue|green) ]] || { print -u2 "avatar/run: no look $look (cyan, pink, blue, green)"; return 1; }
+  mkdir -p "$home/state"
+}
+
+start() {
+  running >/dev/null && return 0
+  ready || return 1
+  argv
+  nohup "$bin" "${reply[@]}" </dev/null >>"$log" 2>&1 &!
+  local pid=$! i
+  for i in {1..50}; do                       # up to 10 s for the window to open
+    [[ $(running) == "$pid" ]] && return 0
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.2
+  done
+  print -u2 "avatar/run: the window did not open; see $log"
+  return 1
+}
+
+stop() {
+  local pid i
+  pid=$(running) || return 0
+  kill -TERM "$pid" 2>/dev/null
+  for i in {1..15}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
+  [[ -r $pidfile && $(<"$pidfile") == "$pid" ]] && rm -f "$pidfile"
+  return 0
+}
+
+case $cmd in
+  run)    ready || exit 1; argv; exec "$bin" "${reply[@]}" ;;
+  start)  start ;;
+  stop)   stop ;;
+  toggle) if running >/dev/null; then stop; else start; fi ;;
+  status) if running >/dev/null; then print on; else print off; fi ;;
+esac

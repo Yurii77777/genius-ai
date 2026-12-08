@@ -1,12 +1,14 @@
 """The questions of the first setup. Each one can be asked again later; an answer changes only its own setting.
 
-    bin/genius init                 everything in order: knowledge base → voice → name → style → projects
-    bin/genius voice                voice or text only, the language and the voice (female / male), dictation
+    bin/genius init                 everything in order: knowledge base → voice → avatar → name → style → projects
+    bin/genius voice                voice or text only, the language and the voice (female / male), dictation,
+                                    then the avatar of that voice
+    bin/genius avatar               the avatar's look: two colours of the voice's character (female or male)
     bin/genius name [<name>|none]   the name the owner gives the assistant (optional)
     bin/genius style [<name>|default]   the manner of the replies: Claude Code's own, or a style of this repo
 
 It asks in a terminal. Nothing is downloaded before it shows the size, the memory it needs, and gets a «yes».
-The answers go to genius.config.json (language, gender, name, voice; bin/lib/registry.py) and .claude/settings.local.json (outputStyle).
+The answers go to genius.config.json (language, gender, avatar, name, voice; bin/lib/registry.py) and .claude/settings.local.json (outputStyle).
 Both files are personal and are not in git.
 """
 import json
@@ -24,6 +26,8 @@ STYLES = os.path.join(ROOT, ".claude", "output-styles")
 GB = 1024 ** 3
 PERSONAS = [("uk", "female", "Українська · жіночий"), ("uk", "male", "Українська · чоловічий"),
             ("en", "female", "English · female"), ("en", "male", "English · male")]
+# The avatar window's looks (avatar/run, GENIUS_AVATAR_LOOK): two of the female character, two of the male one.
+AVATARS = {"female": [("cyan", "Cyan"), ("pink", "Pink")], "male": [("blue", "Blue"), ("green", "Bright green")]}
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(VOICE, "lib"))
 import registry  # noqa: E402
@@ -77,7 +81,25 @@ def choose_persona(with_sound):
     lang, gender, label = PERSONAS[int(pick) - 1]
     save(language=lang, gender=gender)
     print(f"  ✅ {label}")
+    avatar(gender)
     return lang
+
+
+# ---------------------------------------------------------------- avatar
+
+def avatar(gender=None):
+    """The avatar's look, out of the two of the voice's character. Saved as avatar.look; avatar/run opens with it."""
+    gender = gender or registry.read().get("gender") or "female"
+    looks = AVATARS.get(gender, AVATARS["female"])
+    print("\n— Avatar —")
+    print("Genius's face in its own window (the 🧑 button of the Herdr footer). The "
+          + ("male" if gender == "male" else "female") + " face of your voice, as a hologram:")
+    for i, (_, label) in enumerate(looks, 1):
+        print(f"  {i} — {label}")
+    pick = ask(f"Which one? 1–{len(looks)}   [1]:", [str(i) for i in range(1, len(looks) + 1)], "1")
+    look, label = looks[int(pick) - 1]
+    save(avatar={"look": look})
+    print(f"  ✅ avatar: {label}. Change it later:  bin/genius avatar   ·   in the window: keys 1–4 or a right click")
 
 
 def voice():
@@ -243,12 +265,14 @@ def main():
         name()
     elif a == ["style"]:
         style()
+    elif a == ["avatar"]:
+        avatar()
     elif a == ["init"]:
         voice()
         name()
         style()
     else:
-        sys.exit("usage: bin/genius voice | name [<name>|none] | style [<name>|default]")
+        sys.exit("usage: bin/genius voice | avatar | name [<name>|none] | style [<name>|default]")
 
 
 if __name__ == "__main__":

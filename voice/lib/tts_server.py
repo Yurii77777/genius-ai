@@ -16,6 +16,7 @@ Several tabs never talk over each other:
   STATUS <session>\t<text> a short progress line, spoken only when nothing else is speaking or waiting
 One request per connection, one line. Started on demand by `speak`; exits after SPEAK_IDLE s idle.
 """
+import json
 import os
 import re
 import socket
@@ -35,9 +36,18 @@ from ukrainian_word_stress import Stressifier, StressSymbol
 LIB = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, LIB)
 import voice_config  # noqa: E402
+from latin_uk import cyrillic  # noqa: E402
 
 SHARE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "run")      # runtime state: socket, temp wavs, logs
 SOCK = os.path.join(SHARE, "tts.sock")
+# voice/run/speaking.json {session, pid, since} exists while a line of speech plays (afplay or say), never during the
+# topic sound between lines. The avatar window (avatar/GeniusAvatar) moves its mouth while it exists and ignores a
+# record whose pid is gone or that is older than a minute. Sound off or muted: nothing plays, so nothing is written.
+# With the line's sound at hand (StyleTTS2, Kokoro; not `say`) voice/run/visemes.json holds the mouth's timeline read
+# from that sound (voice/lib/visemes.py) and speaking.json names it: {"visemes": "visemes.json", "line": <id>}; the
+# avatar plays it from `since`. Both files go when the line ends.
+SPEAKING = os.path.join(SHARE, "speaking.json")
+VISEMES = os.path.join(SHARE, "visemes.json")
 IDLE = int(os.environ.get("SPEAK_IDLE", "900"))
 # A smart refresh (the user's decision of 2026-11-12): torch's CPU allocator keeps what each
 # sentence needed: a fresh server holds ~0.6 GB, after replies ~2.1 GB, ~3.8 GB after an hour. After
@@ -73,7 +83,8 @@ last_request = time.time()
 
 
 def _prep(text):
-    text = text.strip().replace("+", StressSymbol.CombiningAcuteAccent)
+    text = cyrillic(text.strip())                       # the Ukrainian model has no Latin: AF → ей-еф (latin_uk.py)
+    text = text.replace("+", StressSymbol.CombiningAcuteAccent)
     return unicodedata.normalize("NFKC", text)
 
 
@@ -136,15 +147,63 @@ def cancelled(session):
     return muted()
 
 
-def run_player(args, session):
+def mark_speaking(session, pid, line=None):
+    tmp = f"{SPEAKING}.{pid}.tmp"
+    rec = {"session": session, "pid": pid, "since": time.time()}
+    if line:
+        rec.update(visemes=os.path.basename(VISEMES), line=line)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rec, f)
+    os.replace(tmp, SPEAKING)
+
+
+def clear_speaking():
+    for path in (SPEAKING, VISEMES):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+
+def mouth_timeline(sound):
+    """Write visemes.json for a line's (samples, rate); its id, or None when it cannot be made."""
+    if sound is None:
+        return None
+    try:
+        import visemes
+        line = f"{os.getpid()}-{time.time():.6f}"
+        visemes.write(VISEMES, sound[0], sound[1], line)
+        return line
+    except Exception as e:                     # the line is still spoken; the avatar falls back to its loop
+        print(f"visemes: {e}", flush=True)
+        return None
+
+
+def run_player(args, session, speech=False, sound=None):
+    """Play one thing; `speech` marks a spoken line (voice/run/speaking.json while it plays); `sound`, the line's
+    (samples, rate), gives the avatar its mouth timeline."""
     global player
     with cv:
         if session in cancel or "*" in cancel:
             return
-        player = subprocess.Popen(args)
-    player.wait()
+    line = mouth_timeline(sound) if speech else None
     with cv:
-        player = None
+        if session in cancel or "*" in cancel:
+            return
+        player = subprocess.Popen(args)
+        proc = player
+    if speech:
+        try:
+            mark_speaking(session, proc.pid, line)
+        except OSError as e:
+            print(f"speaking.json: {e}", flush=True)
+    try:
+        proc.wait()
+    finally:
+        if speech:
+            clear_speaking()
+        with cv:
+            player = None
 
 
 kokoro = None             # the Kokoro worker, started on the first Kokoro text
@@ -167,7 +226,7 @@ def kokoro_wav(text, voice, speed):
 
 
 def say_fallback(text, say_voice, session):
-    run_player(["say", "-v", say_voice, text] if say_voice else ["say", text], session)
+    run_player(["say", "-v", say_voice, text] if say_voice else ["say", text], session, speech=True)
 
 
 def recording():
@@ -201,7 +260,12 @@ def speak_item(session, text):
                 print(f"kokoro unavailable: {e}", flush=True)
                 path = None
             if path:
-                run_player(["afplay", path], session)
+                try:
+                    sound = sf.read(path)
+                except Exception as e:
+                    print(f"visemes: {e}", flush=True)
+                    sound = None
+                run_player(["afplay", path], session, speech=True, sound=sound)
                 os.unlink(path)
             else:
                 say_fallback(sentence, say_voice, session)
@@ -227,7 +291,7 @@ def speak_item(session, text):
         fd, path = tempfile.mkstemp(suffix=".wav", dir=SHARE)
         os.close(fd)
         sf.write(path, audio, 24000)
-        run_player(["afplay", path], session)
+        run_player(["afplay", path], session, speech=True, sound=(audio, 24000))
         os.unlink(path)
         if worker:
             worker.join()
@@ -310,6 +374,7 @@ def refresh_due():
 
 def main():
     os.makedirs(SHARE, exist_ok=True)
+    clear_speaking()                               # a record left by a killed server
     if os.path.exists(SOCK):
         os.unlink(SOCK)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

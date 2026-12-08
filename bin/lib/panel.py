@@ -8,6 +8,7 @@
                                        --layout also writes Herdr's layout `genius` (the old file is kept as .bak-<time>)
     bin/genius focus "<priority>" ["<priority>" ...]   the owner's 1–3 priorities for today / the next days
     bin/genius focus hands-off "<text>"                one more «не чіпаємо» line («shop не чіпаємо», «blog сам»)
+    bin/genius focus set <n> "<text>"                  the next step of priority n replaces it (the old one is done)
     bin/genius focus done <n> | drop <n> | clear       mark a priority done, remove one, or start empty
     bin/genius focus frame <project> ... [--note "<why>"] | frame clear   the day's frame: the projects the day is about
     bin/genius waits later <id|key> <when>             put one wait aside until a date: «пн», «mon», «завтра», 2026-12-07
@@ -33,8 +34,9 @@ Sections of `panel --json`, in the order the panel shows them:
             bin/fm-captain-hold.sh hold --until, every kind into state/waits-later.json (bin/lib/dayroll.py owns the
             file); on the day it comes due, `day open` offers it in the morning brief.
   tickets   Jira tickets, GitHub PRs and issues the coordinator worked with in its live Claude Code session (its
-            newest transcript): a call on them, not a mention; the last first, each once, with a link; see tickets(). The workers themselves are in
-            `tree` (the left column's «Who works»).
+            newest transcript): a call on them, not a mention; the last first, each once, with a link; see tickets(). A merged
+            or closed one is left out (still_open(), which keeps state/panel-tickets.json, the one file `panel` writes).
+            The workers themselves are in `tree` (the left column's «Who works»).
   tree      the coordinator and the workers it started: {"name", "children": [{id, kind, harness, model, effort, state,
             project, target, terminal, wait}]}. `wait` is null, or {"what", "minutes"}: the wait the worker declared
             in its last `paused:` status line (state/<id>.status, read with bin/fm-classify-lib.sh), e.g.
@@ -254,6 +256,16 @@ def focus_cmd(args):
             print('usage: bin/genius focus hands-off "<text>"', file=sys.stderr)
             return 2
         hands = [h for h in hands if h != text] + [text]
+    elif verb == "set":                     # the next step of a priority replaces it in place
+        try:
+            n = int(rest[0]) - 1
+            text = " ".join(rest[1:]).strip()
+            if not 0 <= n < len(items) or not text:
+                raise IndexError
+        except (IndexError, ValueError):
+            print(f'usage: bin/genius focus set <n> "<text>"   (1..{len(items)})', file=sys.stderr)
+            return 2
+        items[n] = {"text": text, "done": False}
     elif verb in ("done", "drop"):
         try:
             n = int(rest[0]) - 1
@@ -325,9 +337,9 @@ def _link_of(rec):
     return None
 
 
-# A wait with one of these signs is red: the frame never folds it away.
-RED = re.compile(r"🔥|🔴|\bfail(?:ed|ing|s|ure)?\b|\bprod(?:uction)?\b|\boutage\b|\bпрод(?:і|у|а|ом)?\b|"
-                 r"\bвпал[аио]?\b", re.I)
+# A wait with one of these signs is red: the frame never folds it away. The word «prod» alone is not red: a wait that
+# only mentions prod data or a prod config (2026-12-08, the owner: «чого аватар червоний») is no incident.
+RED = re.compile(r"🔥|🔴|\bfail(?:ed|ing|s|ure)?\b|\boutage\b|\bвпал[аио]?\b", re.I)
 
 
 def is_red(*texts):
@@ -460,7 +472,7 @@ def waits_cmd(args):
 GH_URL = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/(pull|issues)/(\d+)")
 JIRA_URL = re.compile(r"(https://[\w.-]+\.atlassian\.net)/browse/([A-Z][A-Z0-9]+)-(\d+)")
 GH_API = re.compile(r"repos/([\w.-]+)/([\w.-]+)/(pulls|issues)/(\d+)")
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n\s*\2\b", re.S)
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2\b", re.S)   # group 3: rest of the opening line
 MAX_TICKETS = 30
 TAIL_BYTES = 32 * 1024 * 1024
 GH_PROGRAMS = ("gh", "gh-axi")
@@ -534,12 +546,13 @@ def _calls(path):
 
 
 def _words(cmd):
-    """The commands of a shell line as lists of words: quoted text stays one word, heredoc bodies are dropped, and the
-    script of `bash -c '…'` is read too. A text that only mentions «gh pr view 5» inside quotes is no call."""
+    """The commands of a shell text as lists of words: a new line ends a command, quoted text stays one word, heredoc
+    bodies are dropped, and the script of `bash -c '…'` is read too. A text that only mentions «gh pr view 5» inside quotes is no call."""
     import shlex
-    cmd = HEREDOC.sub("", cmd)
+    cmd = HEREDOC.sub(r"\3", cmd).replace("\\\n", " ")
     try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()")
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n")
+        lex.whitespace = " \t\r"
         lex.whitespace_split = True
         lex.commenters = ""
         toks = list(lex)
@@ -547,7 +560,7 @@ def _words(cmd):
         return []
     lines, cur = [], []
     for t in toks:
-        if t and all(c in ";&|()" for c in t):
+        if t and all(c in ";&|()\n" for c in t):
             if cur:
                 lines.append(cur)
             cur = []
@@ -651,9 +664,9 @@ def _short(title):
     return t if len(t) <= 60 else t[:59].rstrip() + "…"
 
 
-def tickets(cfg, snap=None):
+def tickets(cfg, snap=None, errors=None):
     """Jira tickets, GitHub PRs and issues the coordinator worked with in its live session, the last one first, each
-    once: [{"key", "kind": "jira"|"pr"|"issue", "url", "title"}]. The sign is a call, never a mention: a gh / gh-axi
+    once: [{"key", "kind": "jira"|"pr"|"issue", "url", "title"}]; closed work is left out (still_open()). The sign is a call, never a mention: a gh / gh-axi
     call on a PR or issue (pr view, merge, checks, …, api), a link opened with open / curl / chrome-devtools-axi, a
     Jira call (a script of the project, curl on the API, `genius ticket`), a push or fetch of the branch of a task that
     has a PR, and a backlog task of this home with a PR whose id a call names. The words of the owner and of the
@@ -711,8 +724,145 @@ def tickets(cfg, snap=None):
                     base = re.sub(r"\.(status|meta|inbox|md|busy-gen|busy-state)$", "", part)
                     if base in by_id:
                         add_pr(by_id[base][2], by_id[base][3])
-    rows = sorted(seen.values(), key=lambda x: -x["at"])[:MAX_TICKETS]
-    return [{k: r[k] for k in ("key", "kind", "url", "title")} for r in rows]
+    rows = [{k: r[k] for k in ("key", "kind", "url", "title")} for r in sorted(seen.values(), key=lambda x: -x["at"])]
+    return still_open(rows, [] if errors is None else errors)[:MAX_TICKETS]     # closed ones never take a place
+
+
+# ---------------------------------------------------------------- closed work leaves the shelf
+
+OPEN_TTL = 300              # seconds an «open» answer is trusted; «closed» is trusted for good
+LOOKUP_TIMEOUT = 8
+
+
+def _gh_bin():
+    """The real gh, never bin/shim/gh: the shim picks an account by the folder and writes its own cache."""
+    if os.environ.get("GENIUS_PANEL_GH"):
+        return os.environ["GENIUS_PANEL_GH"]
+    for d in os.environ.get("PATH", "").split(os.pathsep) + ["/opt/homebrew/bin", "/usr/local/bin"]:
+        p = os.path.join(d, "gh")
+        if d and not os.path.realpath(d).endswith(os.path.join("bin", "shim")) and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def _github_states(urls, errors):
+    """{url: closed?} from one GraphQL query per signed-in account (usually one in all). The account of a repo is the
+    one bin/shim/gh already found (state/gh-accounts.json, only read here). What GitHub does not answer is not in
+    the result."""
+    gh = _gh_bin()
+    known = _read_json(_path("state", "gh-accounts.json"), {})
+    groups = {}
+    for url in urls:
+        m = GH_URL.search(url)
+        if m:
+            entry = known.get(f"{m.group(1)}/{m.group(2)}")
+            login = str(entry.get("login") or "") if isinstance(entry, dict) else ""
+            groups.setdefault(login, {}).setdefault((m.group(1), m.group(2)), {})[int(m.group(4))] = url
+    out = {}
+    for login, repos in groups.items():
+        parts, names = [], {}
+        for r, ((owner, name), numbers) in enumerate(repos.items()):
+            fields = []
+            for number, url in numbers.items():
+                names[(f"r{r}", f"n{number}")] = url
+                fields.append(f"n{number}: issueOrPullRequest(number: {number}) "
+                              "{ ... on PullRequest { pr: state } ... on Issue { issue: state } }")
+            parts.append(f'r{r}: repository(owner: "{owner}", name: "{name}") {{ {" ".join(fields)} }}')
+        env = dict(os.environ)
+        if gh and login:
+            code, token = _run([gh, "auth", "token", "--user", login], LOOKUP_TIMEOUT)
+            if code == 0 and token.strip():
+                env["GH_TOKEN"] = token.strip()
+        # one unreadable repo makes gh exit 1 and still print the answers for the others: read the body, not the code
+        code, body = _run([gh, "api", "graphql", "-f", "query={ " + " ".join(parts) + " }"], LOOKUP_TIMEOUT,
+                          env=env) if gh else (127, "")
+        try:
+            data = json.loads(body).get("data")
+        except (ValueError, AttributeError):
+            data = None
+        if not isinstance(data, dict):
+            errors.append(f"ticket states: gh exit {code}")
+            continue
+        for (repo, number), url in names.items():
+            node = (data.get(repo) or {}).get(number) or {}
+            state = node.get("pr") or node.get("issue")
+            if state:
+                out[url] = state in ("CLOSED", "MERGED")
+    return out
+
+
+def _jira_logins():
+    """{site: (user, token)} from the Jira trackers of data/projects/*/project.json and their env_file. A token goes
+    only to the site its own tracker names ("url", else JIRA_URL), never to a site a link in a session brought."""
+    out = {}
+    base = _path("data", "projects")
+    for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        tr = _read_json(os.path.join(base, name, "project.json"), {}).get("tracker")
+        if name.startswith("_") or not isinstance(tr, dict) or tr.get("type") != "jira" or not tr.get("env_file"):
+            continue
+        env = tr["env_file"]
+        site = str(tr.get("url") or _env_value(env, "JIRA_URL") or "").rstrip("/")
+        user, token = _env_value(env, "JIRA_USERNAME"), _env_value(env, "JIRA_API_TOKEN")
+        if site.startswith("https://") and user and token:
+            out.setdefault(site, (user, token))
+    return out
+
+
+def _jira_states(rows, sites, errors):
+    """{url: closed?}: one bulk read per configured site and 100 keys (status category «done»). Keys Jira does not know are simply
+    not in its answer. The credentials reach curl on stdin, not in its arguments."""
+    by_site = {}
+    for r in rows:
+        site = r["url"].split("/browse/")[0]
+        if site in sites:
+            by_site.setdefault(site, {})[r["key"]] = r["url"]
+    logins = _jira_logins() if by_site else {}
+    curl = os.environ.get("GENIUS_PANEL_CURL") or "/usr/bin/curl"
+    out = {}
+    batches = [(s, k, list(k)[i:i + 100]) for s, k in by_site.items() for i in range(0, len(k), 100)]
+    for site, keys, batch in batches:
+        if site not in logins:
+            continue
+        auth = ":".join(logins[site]).replace("\\", "\\\\").replace('"', '\\"')
+        try:
+            r = subprocess.run([curl, "-q", "-sS", "--fail", "--config", "-", "-H", "Content-Type: application/json",
+                                "--data", json.dumps({"issueIdsOrKeys": batch, "fields": ["status"]}),
+                                f"{site}/rest/api/3/issue/bulkfetch"],
+                               input=f'user = "{auth}"\n', capture_output=True, text=True, timeout=LOOKUP_TIMEOUT)
+            issues = json.loads(r.stdout).get("issues") if r.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+            issues = None
+        if not isinstance(issues, list):
+            errors.append(f"ticket states: no answer from {site}")
+            continue
+        for issue in issues:
+            category = (((issue.get("fields") or {}).get("status") or {}).get("statusCategory") or {}).get("key")
+            if issue.get("key") in keys and category:
+                out[keys[issue["key"]]] = category == "done"
+    return out
+
+
+def still_open(rows, errors):
+    """The rows without the closed ones (a merged or closed PR, a closed issue, a done Jira ticket), in the same
+    order. state/panel-tickets.json keeps {url: {"closed", "at"}}: closed stays, open is asked again after OPEN_TTL
+    seconds. A row nobody could answer for stays."""
+    path = _path("state", "panel-tickets.json")
+    cache = {u: v for u, v in _read_json(path, {}).items() if isinstance(v, dict)}
+    now = int(time.time())
+    ask = [r for r in rows
+           if not cache.get(r["url"], {}).get("closed") and now - (cache.get(r["url"], {}).get("at") or 0) >= OPEN_TTL]
+    if ask:
+        cfg_sites = config().get("jira")
+        sites = {str(v).rstrip("/") for v in (cfg_sites if isinstance(cfg_sites, dict) else {}).values() if v}
+        found = _github_states([r["url"] for r in ask if r["kind"] != "jira"], errors)
+        found.update(_jira_states([r for r in ask if r["kind"] == "jira"], sites, errors))
+        if found:
+            cache.update({u: {"closed": closed, "at": now} for u, closed in found.items()})
+            try:
+                _write_json(path, cache)
+            except OSError:
+                pass
+    return [r for r in rows if not cache.get(r["url"], {}).get("closed")]
 
 
 def _meta(task_id):
@@ -784,6 +934,7 @@ def tree(snap):
                      "harness": m.get("harness") or t.get("harness") or "", "model": m.get("model") or "",
                      "effort": m.get("effort") or "", "state": TREE_STATE.get(cs, "idle"),
                      "project": project_name(t.get("project")),
+                     "tag": tag_of(project_name(t.get("project")), (config().get("tags") or {})) if t.get("project") else "",
                      "target": ep.get("target"), "terminal": m.get("hc_terminal") or "",
                      "wait": waits.get(t.get("id")) if cs == "paused" else None})
     rank = {"working": 0, "stuck": 1, "paused": 2, "done": 3, "idle": 4}
@@ -878,6 +1029,108 @@ def done_today(errors):
     return {"items": items, "count": len(items)}
 
 
+FEED_MAX = 80
+URL_RE = re.compile(r"https?://[^\s)»\]>,;]+|file://[^\s)»\]>,;]+")
+
+
+def feed(snap, tags):
+    """The day's live feed, newest first: what workers reported that was worth a word (state/branch-outcomes.jsonl,
+    not the silent ones; «you» when it needed the owner), the waits that appeared today, and the owner's own «done»
+    lines. Each row: at (ISO), kind (you | event | wait | done), project, tag, text, url (the first link, a click
+    opens it). Only today (the owner's day): the feed starts empty every morning, nothing to clean by hand."""
+    day = _owner_day()
+    rows = []
+    for line in _tail_lines(_path("state", "branch-outcomes.jsonl"), 4000):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        ep = r.get("epoch")
+        if r.get("silent") or not isinstance(ep, (int, float)) or not r.get("summary"):
+            continue
+        at = datetime.fromtimestamp(ep).astimezone()
+        if at.strftime("%Y-%m-%d") != day:
+            continue
+        name = _task_project(r.get("task") or "", snap, tags)
+        text = str(r["summary"])
+        m = URL_RE.search(text)
+        rows.append({"at": _stamp(at.astimezone(timezone.utc)), "kind": "you" if r.get("verdict") == "captain" else "event",
+                     "project": name, "tag": tag_of(name, tags) if name else "", "text": text,
+                     "url": m.group(0).rstrip(".") if m else None, "key": f"o{r.get('seq', ep)}"})
+    for w in waiting(snap, tags):
+        at = _iso(w.get("since"))
+        if at and at.astimezone().strftime("%Y-%m-%d") == day:
+            rows.append({"at": w["since"], "kind": "wait", "project": w.get("project", ""), "tag": w.get("tag", ""),
+                         "text": w.get("text", ""), "url": w.get("url"), "key": f"w{w.get('id')}"})
+    try:
+        with open(_path("state", f"done-{day}.jsonl"), encoding="utf-8") as fh:
+            for i, line in enumerate(fh):
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("source") == "auto":            # the Stop hook's guesses: noise in a feed
+                    continue
+                at = _iso(r.get("at"))
+                text = str(r.get("text", ""))
+                m = URL_RE.search(text)
+                rows.append({"at": _stamp(at.astimezone(timezone.utc)) if at else None, "kind": "done",
+                             "project": str(r.get("project", "")), "tag": tag_of(str(r.get("project", "")), tags),
+                             "text": text, "url": m.group(0) if m else None, "key": f"d{i}"})
+    except OSError:
+        pass
+    try:
+        import feed as own                              # the coordinator's own actions (bin/lib/feed.py)
+        for i, r in enumerate(own.read(day)):
+            name = str(r.get("project") or "")
+            rows.append({"at": r.get("at"), "kind": "you" if r.get("kind") == "you" else "me", "project": name,
+                         "tag": tag_of(name, tags) if name else "", "text": str(r.get("text", "")),
+                         "url": r.get("url"), "key": f"f{i}"})
+    except Exception as e:                              # the feed is optional: the panel stands without it
+        pass
+    seen_at = _iso(_read_json(_path("state", "owner-seen.json"), {}).get("at"))   # bin/lib/focus_hook.py
+    for r in rows:
+        t = _iso(r.get("at"))
+        r["seen"] = bool(seen_at and t and t <= seen_at)
+    away = _read_json(_path("state", "nudges.json"), {}).get("last_away")   # bin/lib/nudge.py: the owner was away
+    if isinstance(away, dict) and isinstance(away.get("from"), (int, float)):
+        a, b = away["from"], away.get("to") or away["from"]
+        if datetime.fromtimestamp(a).strftime("%Y-%m-%d") == day:
+            for r in rows:
+                t = _iso(r.get("at"))
+                r["new"] = bool(t and a <= t.timestamp() <= b)
+            hm = lambda x: datetime.fromtimestamp(x).strftime("%H:%M")
+            rows.append({"at": _stamp(datetime.fromtimestamp(a, timezone.utc)), "kind": "away", "project": "", "tag": "",
+                         "text": f"відійшов о {hm(a)} · повернувся о {hm(b)}", "url": None, "key": f"away{int(a)}"})
+    rows.sort(key=lambda x: x["at"] or "", reverse=True)
+    return rows[:FEED_MAX]
+
+
+def _task_project(task, snap, tags):
+    """A task's project: its launch record, else its backlog item, else the tag its id starts with (web-… → WEB)."""
+    if not task:
+        return ""
+    meta = _meta(task).get("project")
+    if meta:
+        return project_name(meta)
+    for rec in (snap.get("backlog") or {}).get("records") or []:
+        if rec.get("id") == task and rec.get("repo"):
+            return rec["repo"]
+    head = task.split("-")[0].lower()
+    for name, tag in (tags or {}).items():
+        if str(tag).split()[-1].lower() == head:
+            return name
+    return ""
+
+
+def _tail_lines(path, n):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.readlines()[-n:]
+    except OSError:
+        return []
+
+
 def hours():
     return {"tracked": None, "target": 8, "source": None,
             "note": "Jira worklog: у genius-ai-pro ще немає доступу на читання"}
@@ -917,9 +1170,9 @@ def build():
         heavy = f_heavy.result()
     return apply_frame({"schema": "genius-panel.v1", "generated": _stamp(_now()), "root": ROOT,
                         "focus": focus_read(), "waiting": waiting(snap, tags), "later": later_summary(snap, tags),
-                        "tickets": tickets(cfg, snap),
+                        "tickets": tickets(cfg, snap, errors),
                         "done": done, "hours": hours(), "tree": tree(snap),
-                        "heavy": heavy, "errors": errors}, tags)
+                        "heavy": heavy, "feed": feed(snap, tags), "errors": errors}, tags)
 
 
 def show(p):
@@ -1053,6 +1306,10 @@ def layout_from(main, current):
     return lay
 
 
+# The in-shelf avatar's art of an older mod: the avatar is now its own window (avatar/run).
+OLD_ART = ("avatar/idle.png", "avatar/talk.webp")
+
+
 def install(args):
     dry = "--dry-run" in args
     want_layout = "--layout" in args
@@ -1084,13 +1341,19 @@ def install(args):
         print(("would " if dry else "") + p)
     if dry:
         return 0
-    for name in ("main.js", "model.js", "mod.json"):
+    files = ("main.js", "model.js", "mod.json")
+    for name in files:
         if not os.path.isfile(os.path.join(src, name)):
             print(f"❌ {src}/{name} is missing")
             return 1
     os.makedirs(dst, exist_ok=True)
-    for name in ("main.js", "model.js", "mod.json"):
+    for name in files:
         shutil.copyfile(os.path.join(src, name), os.path.join(dst, name))
+    for name in OLD_ART:
+        if os.path.isfile(os.path.join(dst, name)):
+            os.remove(os.path.join(dst, name))
+    if os.path.isdir(os.path.join(dst, "avatar")) and not os.listdir(os.path.join(dst, "avatar")):
+        os.rmdir(os.path.join(dst, "avatar"))
     _write_json(os.path.join(dst, "root.json"), {"root": ROOT})
     if tags_from or ops_from:
         if tags_from:

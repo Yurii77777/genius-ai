@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# bin/genius init                           first setup, in a terminal: knowledge base → voice → name → style → your projects
+# bin/genius init                           first setup, in a terminal: knowledge base → voice → avatar → name → style → your projects
 # bin/genius check [--no-network]          what works, what is missing or broken, each with its fix; changes nothing
 # bin/genius voice                         voice or text only, the language, the voice (female / male), dictation
+# bin/genius avatar                        the avatar's look: two colours of the voice's character (asked after the voice)
 # bin/genius name [<name>|none]            the name the owner gives the assistant (optional)
 # bin/genius style [<name>|default]         the manner of the replies
 # bin/genius project list | add <git url | folder> [--name n]     the projects: each one a clone in projects/
 # bin/genius panel [--json] | install [--layout]   the owner's panel in Herdr: focus, what waits for you, work, operations, done
+# bin/genius nudge [later|status]          the avatar's reminders of what waits in today's focus (the panel asks every minute)
+# bin/genius feed add "<text>" [--url u]   one line into the panel's 📜 feed of the day (merges, issues, spawns go in by a hook)
 # bin/genius focus "<priority>" ... | hands-off "<text>" | done|drop <n> | clear   the owner's 1–3 priorities on the panel
 # bin/genius waits later <id|key> <when> | waits [list]   put one wait aside until a date: it leaves «Waits for you» and returns in the morning brief
 # bin/genius day close|open|status | day [--json] | done "<text>" [--project n]     what was finished today (the «Done today» shelf of the panel)
@@ -24,8 +27,10 @@ case "${1:-}" in
     echo "— Projects —"
     exec /usr/bin/python3 -I bin/lib/registry.py offer ;;
   check) shift; exec /usr/bin/python3 -I bin/lib/check.py "$@" ;;
-  voice|name|style) exec /usr/bin/python3 -I bin/lib/setup.py "$@" ;;
+  voice|avatar|name|style) exec /usr/bin/python3 -I bin/lib/setup.py "$@" ;;
   project) shift; exec /usr/bin/python3 -I bin/lib/registry.py "$@" ;;
+  nudge) shift; exec /usr/bin/python3 -I bin/lib/nudge.py "$@" ;;
+  feed) shift; exec /usr/bin/python3 -I bin/lib/feed.py "$@" ;;
   panel|focus|waits) exec /usr/bin/python3 -I bin/lib/panel.py "$@" ;;
   day|done)
     case "$1:${2:-}" in
@@ -36,5 +41,5 @@ case "${1:-}" in
   gate) shift; exec /usr/bin/python3 -I bin/lib/gate.py "$@" ;;
   know) shift; exec /usr/bin/python3 -I bin/lib/know.py "$@" ;;
   models) shift; exec /usr/bin/python3 -I bin/lib/models.py "$@" ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

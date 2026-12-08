@@ -196,10 +196,10 @@ The panel is one read of your day, top to bottom:
 | shelf | what it shows |
 |---|---|
 | Focus | your 1-3 priorities, the «hands off» lines, and the day's frame: the projects the day is about. Rows of other projects are dimmed |
-| Waits for you | every decision a worker waits for and every pull request that waits for your merge; red when it names a failure or prod |
+| Waits for you | every decision a worker waits for and every pull request that waits for your merge; red when it names a failure or prod. While the avatar, Genius, is open (🧑 in the footer), a new wait is said aloud; it is silent when the sound is off |
 | Who works | the coordinator, its workers and sub-agents, each with its state and the wait it declared («waits for CI, 12 min») |
 | Heavy queue | who runs a heavy command, who waits, and why no slot is free |
-| Session tickets | the tickets, pull requests and issues the coordinator worked with in this session |
+| Session tickets | the tickets, pull requests and issues the coordinator worked with in this session that are still open |
 | Done today | what was finished today, including the pull requests merged today |
 
 ```sh
@@ -212,7 +212,26 @@ bin/genius waits later <id> mon          # put one wait aside until a day: it le
 ```
 
 Project tags and the heavy command come from `config/panel.json` (personal, not in git).
-Two more mods are in `herdr/`: `genius-footer` (a status bar with CPU and RAM, the model and context of the active space, the usage limits of Claude, Codex and Ollama, and a 🔊/🔇 switch) and `genius-spaces` (the spaces list as tiles).
+### The avatar
+
+Genius as a face of light in its own small window (macOS, Swift + SceneKit), opened by 🧑/👤 in the footer.
+
+- **Speaks with its mouth:** the lips follow the line's own sound, for Ukrainian and English alike.
+- **Shows the mood:** calm a hint of a smile; something waits for you, one brow up and an amber glow; something
+  fell, a frown and red; a merge or a release, a real smile for a few seconds.
+- **Lives on its own:** its gaze wanders, and every 20–60 s comes a glance aside, a half smile or a thought;
+  it nods a little on loud syllables while it speaks. It does not follow the cursor.
+- **A click** says aloud what waits for you now; a double click puts the last reminder aside for 2 h.
+- **Reminds** you of what waits in today's focus, never as spam (at most every 45 min, 6 a day; urgent at once).
+- **Pinned or free** (⌃⌥A from any app, or the right-click menu): pinned, it shows and hides with Herdr; free, it
+  stays on top where you put it, and comes back to its place when Herdr is in front again.
+- **Sleeps** while nobody can see it (covered, another space, the screen locked).
+
+The window, its looks and how to change its model: [avatar/README.md](avatar/README.md).
+Two more mods are in `herdr/`: `genius-footer` (a status bar with CPU and RAM, the model and context of the active space, the usage limits of Claude, Codex and Ollama, a 🔊/🔇 switch, and 🧑/👤 next to it for the avatar) and `genius-spaces` (the spaces list as tiles).
+The footer has two modes: only the voice, or the voice and the avatar, Genius, in its own window; its mouth moves while any line is spoken, so there is no avatar without the voice.
+👤 with the voice off turns the voice on and opens the avatar; 👤/🧑 with the voice on opens or closes only the avatar; 🔇 closes the avatar too.
+🧑 (bright) means the avatar is open, 👤 (dimmed) that it is closed, ⏳ while it starts (the first start builds it, a minute or more), 👤⚠️ with the reason in its tooltip when it did not open.
 `panel install` does not copy them: put them in Herdr's mods folder next to `genius-status`, with the same `root.json`.
 
 ## The day and the focus
@@ -281,6 +300,8 @@ When the disk or the memory is not enough, the setup says so and stays with text
 - You hear four samples (Ukrainian and English, female and male) and choose one. The choice also sets the
   language of the replies and the grammatical gender the agent uses for itself.
 - With the voice on, the agent ends each reply with a short line that starts with 🔊. Only that line is spoken.
+- The Ukrainian voice reads Latin too: abbreviations letter by letter (PR → пі-ар, CI → сі-ай), known words by
+  ear (GitHub → гітхаб), the rest transliterated.
 - In Claude Code, the message `sound off` or `sound on` (also «вимкни звук», «увімкни звук») switches it.
 - Dictation: F5 records your speech and pastes the text at the cursor. macOS asks for four permissions
   (Microphone, Accessibility, Automation, and Full Disk Access when the repo is under ~/Desktop, ~/Documents

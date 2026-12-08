@@ -3,7 +3,7 @@
 
 export const WORDS = {
   uk: {
-    focus: "Фокус", waiting: "Чекає на тебе", tickets: "Тікети сесії", done: "Done today",
+    focus: "Фокус", waiting: "Чекає на тебе", tickets: "Тікети сесії", done: "Done today", feed: "Стрічка дня", no_feed: "сьогодні ще тихо", team: "Команда", team_free: "вільна", team_asks: "питає тебе", agent_state: { blocked: "питає", working: "працює", done: "закінчив", idle: "вільний" },
     requests: "Requests", no_focus: "фокус не задано — скажи координатору", hands_off: "не чіпаємо",
     nothing_waits: "нічого не чекає ✅", idle: "без діла", no_tickets: "у сесії ще немає тікетів",
     hidden: "сховано", no_done: "—", hours: "затрекано", no_hours: "worklog ще не підключено",
@@ -19,7 +19,7 @@ export const WORDS = {
     stop_quiet: "0 слотів: тихе вікно", until: "до",
   },
   en: {
-    focus: "Focus", waiting: "Waits for you", tickets: "Session tickets", done: "Done today",
+    focus: "Focus", waiting: "Waits for you", tickets: "Session tickets", done: "Done today", feed: "Today's feed", no_feed: "quiet so far", team: "Team", team_free: "free", team_asks: "ask you", agent_state: { blocked: "asks", working: "working", done: "done", idle: "idle" },
     requests: "Requests", no_focus: "no focus set — tell the coordinator", hands_off: "hands off",
     nothing_waits: "nothing waits ✅", idle: "idle", no_tickets: "no tickets in this session yet",
     hidden: "hidden", no_done: "—", hours: "tracked", no_hours: "worklog not connected yet",
@@ -162,4 +162,39 @@ export function treeRows(p, w, subs = []) {
     subs: subs.filter((s) => s.parent && s.parent === k.terminal).map((s) => ({ address: s.address, name: s.name || s.address, status: s.status || "" })),
   })));
   return { name: tr.name || "", kids };
+}
+
+// The avatar is its own native window (avatar/GeniusAvatar, avatar/run; the 🧑/👤 of the footer). While it is open a new
+// wait is said aloud: in Ukrainian whatever the panel's language, through voice/bin/speak, which stays silent when the
+// sound is off. Only the rows inside the day's frame count, as the shelf's counter does; tag emoji are not read.
+
+// `avatar/run status` → "on" | "off"; a failed call counts as off.
+export function avatarState(r) {
+  return r?.code === 0 && String(r.stdout ?? "").trim() === "on" ? "on" : "off";
+}
+
+// The day's feed (panel.feed, newest first): local time, a mark by kind, the text; `you` (it needed the owner)
+// stays marked until it is clicked (`seen`: the keys clicked today) or the owner writes to the coordinator after it
+// (`x.seen`, panel.feed from state/owner-seen.json).
+export function feedRows(p, seen = {}) {
+  const marks = { you: "🙋", event: "•", wait: "⏳", done: "✅", me: "◆", away: "──" };
+  return (p?.feed ?? []).map((x) => {
+    const d = new Date(x.at ?? "");
+    const time = Number.isNaN(d.getTime()) ? "" : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    return { key: x.key, time, mark: marks[x.kind] ?? "•", tag: x.tag ?? "", text: x.text ?? "", url: x.url || null,
+      loud: x.kind === "you" && !seen[x.key] && !x.seen, fresh: Boolean(x.new) && !seen[x.key], away: x.kind === "away" };
+  });
+}
+
+// The team under the avatar: one chip per Herdr space (a project's space holds its workers). The dot is the space's
+// most urgent agent status (blocked pulses red: someone asks), the active space is raised, the tip lists who works
+// there, a click selects the space. `list`: Herdr's spaces(); `agentsList`: its agents().
+export function teamRows(list, agentsList, w) {
+  const color = { blocked: "blocked", working: "working", done: "accent", idle: "dim" };
+  return (list ?? []).map((sp) => {
+    const who = (agentsList ?? []).filter((a) => a.space === sp.id);
+    const tip = [sp.name, ...who.map((a) => `${a.program?.name ?? a.app ?? "agent"} · ${a.tab_name || a.title || a.address} · ${w.agent_state?.[a.status] ?? a.status}`)];
+    return { id: sp.id, name: sp.name, active: Boolean(sp.active), status: sp.status ?? "idle", color: color[sp.status] ?? "dim",
+      agents: who.length, asks: who.filter((a) => a.status === "blocked").length, tip: tip.join("\n") };
+  });
 }

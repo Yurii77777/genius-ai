@@ -2,7 +2,7 @@
 # The owner's panel: `bin/genius panel --json` (bin/lib/panel.py), `bin/genius focus`, `bin/genius panel install`,
 # and the Herdr mod herdr/genius-status (its model under node, its view against stub modules).
 # Runs on a throwaway home and a throwaway Herdr folder: the real state/, config/ and ~/.config/herdr-app are never
-# touched, Herdr is never started, and no network is used (the fleet snapshot is a fixture).
+# touched, Herdr is never started, and no network is used (the fleet snapshot is a fixture; gh and curl are stand-ins).
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,7 +25,7 @@ cp -R "$ROOT/herdr/genius-status" "$CODE/herdr/"
 CLAUDE_DIR="$TMP/claude"
 SESSIONS="$CLAUDE_DIR/projects/$(printf '%s' "$(cd "$HOMEDIR" && pwd -P)" | tr -c 'A-Za-z0-9' '-')"
 mkdir -p "$SESSIONS"
-py() { CLAUDE_CONFIG_DIR="$CLAUDE_DIR" GENIUS_HOME="$HOMEDIR" HERDR_APP_HOME="$HERDR_DIR" GENIUS_PANEL_SNAPSHOT="${SNAP:-$TMP/snap.json}" /usr/bin/python3 -I "$CODE/bin/lib/panel.py" "$@"; }
+py() { GENIUS_PANEL_GH="${GH_STUB:-/usr/bin/false}" GENIUS_PANEL_CURL="${CURL_STUB:-/usr/bin/false}" CLAUDE_CONFIG_DIR="$CLAUDE_DIR" GENIUS_HOME="$HOMEDIR" HERDR_APP_HOME="$HERDR_DIR" GENIUS_PANEL_SNAPSHOT="${SNAP:-$TMP/snap.json}" /usr/bin/python3 -I "$CODE/bin/lib/panel.py" "$@"; }
 jq_py() { /usr/bin/python3 -I -c "import json,sys; d=json.load(sys.stdin); $1" "${@:2}"; }
 
 cat >"$TMP/snap.json" <<'JSON'
@@ -153,6 +153,113 @@ for bad in ("STORE-441","FO-667","FO-999","ABC-12","r#1","r#55","r#56","r#3","si
   rm -f "$SESSIONS"/*.jsonl "$HOMEDIR/state/w-merge.meta" "$HOMEDIR/state/.lock-session"
   echo '{"tags": {"shop": "🛒 SH", "blog-nextjs": "🌐 BL"}}' >"$HOMEDIR/config/panel.json"
   pass "tickets: only what a call worked with (gh, links opened, Jira calls, a task's PR by id or branch); words, hooks, owner text, other calls' output and sub-agents add none; last first, each once"
+}
+
+# Closed work leaves the shelf. gh and curl are stand-ins that log each call and answer from a file.
+test_tickets_closed() {
+  local gh="$TMP/gh-stub" curl="$TMP/curl-stub" calls="$TMP/lookups" cache="$HOMEDIR/state/panel-tickets.json"
+  cat >"$gh" <<SH
+#!/bin/sh
+[ "\$1" = auth ] && { echo "token-of-\$4"; exit 0; }
+echo "gh \${GH_TOKEN:-active} \$*" >>"$calls"
+cat "$TMP/gh.out"; exit \$(cat "$TMP/gh.code")
+SH
+  cat >"$curl" <<SH
+#!/bin/sh
+echo "curl \$*" >>"$calls"
+cat >"$TMP/curl.stdin"
+cat "$TMP/curl.out"
+SH
+  chmod +x "$gh" "$curl"
+  export GH_STUB="$gh" CURL_STUB="$curl"
+  { session_line assistant call "gh pr view 1 -R o/r" "" t1
+    session_line assistant call "gh issue view 2 -R o/r" "" t2
+    session_line assistant call "gh pr view 3 -R o/r" "" t3
+    session_line assistant call "gh pr view 4 -R o/r" "" t4
+    session_line assistant call "gh pr view 5 -R w/gone" "" t5
+  } >"$SESSIONS/live.jsonl"
+  rm -f "${cache:?}" "${calls:?}"
+  shown() { py --json | jq_py 'print(",".join(x["key"] for x in d["tickets"]))'; }
+
+  echo 'error: no network' >"$TMP/gh.out"; echo 1 >"$TMP/gh.code"
+  [ "$(shown)" = "gone#5,r#4,r#3,r#2,r#1" ] || fail "a failed lookup hid a ticket"
+  [ ! -e "$cache" ] || fail "a failed lookup was cached"
+  py --json | jq_py 'assert d["errors"]==["ticket states: gh exit 1"], d["errors"]' || fail "a failed lookup is not named"
+
+  # merged, closed issue, open, closed unmerged; the unreadable repo makes gh exit 1 with a partial answer
+  echo '{"data": {"r0": null, "r1": {"n4": {"pr": "CLOSED"}, "n3": {"pr": "OPEN"}, "n2": {"issue": "CLOSED"}, "n1": {"pr": "MERGED"}}}, "errors": [{}]}' >"$TMP/gh.out"
+  rm -f "${calls:?}"
+  [ "$(shown)" = "gone#5,r#3" ] || fail "merged and closed ones stay: $(shown)"
+  [ "$(grep -c '^gh ' "$calls")" = 1 ] || fail "not one batched call: $(cat "$calls")"
+
+  # fresh cache: closed and open are known, only the unanswered one is asked again
+  rm -f "${calls:?}"
+  [ "$(shown)" = "gone#5,r#3" ] || fail "the cached answer differs"
+  grep -q 'name: "r"' "$calls" && fail "a cached ticket was asked again: $(cat "$calls")"
+  { session_line assistant call "gh pr view 3 -R o/r" "" t6
+    session_line assistant call "gh pr view 1 -R o/r" "" t7
+  } >"$SESSIONS/live.jsonl"
+  rm -f "${calls:?}"
+  [ "$(shown)" = "r#3" ] && [ ! -e "$calls" ] || fail "a cache hit made a call"
+
+  # an old «open» is asked again, an old «closed» never; the repo's account is the one gh-accounts.json names
+  /usr/bin/python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); [v.update(at=0) for v in d.values()]; json.dump(d,open(sys.argv[1],"w"))' "$cache"
+  echo '{"o/r": {"login": "work"}}' >"$HOMEDIR/state/gh-accounts.json"
+  echo '{"data": {"r0": {"n3": {"pr": "MERGED"}}}}' >"$TMP/gh.out"; echo 0 >"$TMP/gh.code"
+  [ -z "$(shown)" ] || fail "a ticket merged later stays"
+  grep -q '^gh token-of-work api graphql' "$calls" && grep -q 'number: 3' "$calls" && ! grep -q 'number: 1)' "$calls" \
+    || fail "the second lookup: $(cat "$calls")"
+  rm -f "${HOMEDIR:?}/state/gh-accounts.json" "${cache:?}" "${calls:?}"
+
+  # Jira: a done one leaves, an open one stays; the token goes only to the tracker's own site, on stdin
+  mkdir -p "$HOMEDIR/data/projects/fo"
+  printf 'JIRA_URL=https://fo.atlassian.net\nJIRA_USERNAME=me@x\nJIRA_API_TOKEN=s3cret\n' >"$TMP/jira.env"
+  echo '{"tracker": {"type": "jira", "keys": ["FO"], "env_file": "'"$TMP/jira.env"'"}}' >"$HOMEDIR/data/projects/fo/project.json"
+  echo '{"jira": {"FO": "https://fo.atlassian.net"}}' >"$HOMEDIR/config/panel.json"
+  { session_line assistant call "bin/jira.sh FO-1" "" j1
+    session_line assistant call "bin/jira.sh FO-2" "" j2
+    session_line assistant call "open https://other.atlassian.net/browse/ZZ-3" "" j3
+  } >"$SESSIONS/live.jsonl"
+  echo 'oops' >"$TMP/curl.out"
+  [ "$(shown)" = "ZZ-3,FO-2,FO-1" ] || fail "a failed Jira lookup hid a ticket"
+  echo '{"issues": [{"key": "FO-1", "fields": {"status": {"statusCategory": {"key": "done"}}}}, {"key": "FO-2", "fields": {"status": {"statusCategory": {"key": "indeterminate"}}}}]}' >"$TMP/curl.out"
+  rm -f "${calls:?}"
+  [ "$(shown)" = "ZZ-3,FO-2" ] || fail "a done Jira ticket stays: $(shown)"
+  grep -q 'https://fo.atlassian.net/rest/api/3/issue/bulkfetch' "$calls" || fail "Jira call: $(cat "$calls")"
+  grep -qE 's3cret|other\.atlassian|ZZ-3' "$calls" && fail "the token or a foreign site reached the call"
+  grep -q '^user = "me@x:s3cret"$' "$TMP/curl.stdin" || fail "credentials not on stdin"
+
+  # closed work takes no place among the 30: 35 merged newer ones do not push an older open one off the shelf
+  { session_line assistant call "gh pr view 500 -R o/r" "" m0
+    for n in $(seq 1 35); do session_line assistant call "gh pr view $n -R o/r" "" "m$n"; done
+  } >"$SESSIONS/live.jsonl"
+  /usr/bin/python3 -I -c 'import json; d={f"n{n}": {"pr": "MERGED"} for n in range(1,36)}; d["n500"]={"pr": "OPEN"}; print(json.dumps({"data": {"r0": d}}))' >"$TMP/gh.out"
+  echo 0 >"$TMP/gh.code"
+  rm -f "${cache:?}"
+  [ "$(shown)" = "r#500" ] || fail "closed tickets took the places of open ones: $(shown)"
+
+  # a new line ends a command: a gh call after a heredoc, after another line, or fed by the heredoc's own line
+  { session_line assistant call "cat > b.md <<'EOF'
+gh pr view 90 -R o/r
+EOF
+gh issue view -R o/r" "" h1
+    session_line user result "https://github.com/o/r/issues/714" "" h1
+    session_line assistant call "S=/tmp
+gh pr view -R o/c \\
+  --jq 'two
+lines' 2>&1 | tail -1" "" h2
+    session_line user result "https://github.com/o/c/pull/402" "" h2
+    session_line assistant call "cat <<EOF | gh pr view 3 -R o/d
+text
+EOF" "" h3
+  } >"$SESSIONS/live.jsonl"
+  echo 'no answer' >"$TMP/gh.out"; rm -f "${cache:?}"
+  [ "$(shown)" = "d#3,c#402,r#714" ] || fail "a gh call on a later line is lost: $(shown)"
+
+  unset GH_STUB CURL_STUB
+  rm -f "${SESSIONS:?}/live.jsonl" "${cache:?}" "${HOMEDIR:?}/data/projects/fo/project.json"
+  echo '{"tags": {"shop": "🛒 SH", "blog-nextjs": "🌐 BL"}}' >"$HOMEDIR/config/panel.json"
+  pass "tickets: merged and closed PRs, closed issues and done Jira tickets leave the shelf, open ones keep their order; one batched call, a cache hit makes none, a failed lookup hides nothing"
 }
 
 test_no_ops_block() {
@@ -459,6 +566,7 @@ JSON
   [ -e "$HERDR_DIR/mods/genius-status/main.js" ] && fail "a refused install wrote files"
   echo '{"root": "/old/genius-ai"}' >"$HERDR_DIR/mods/genius-status/root.json"
   echo '// old mod' >"$HERDR_DIR/mods/genius-status/main.js"
+  mkdir -p "$HERDR_DIR/mods/genius-status/avatar"; echo x >"$HERDR_DIR/mods/genius-status/avatar/idle.png"; echo x >"$HERDR_DIR/mods/genius-status/avatar/talk.webp"
   mkdir -p "$TMP/old/data/projects/shop" "$TMP/old/data/projects/_template"
   echo '{"tag": "🛒 SH"}' >"$TMP/old/data/projects/shop/project.json"
   mkdir -p "$TMP/old/data/projects/fo" "$TMP/old/data/projects/store"
@@ -470,6 +578,7 @@ JSON
   echo '{}' >"$HOMEDIR/config/panel.json"
   py install --layout --tags-from "$TMP/old" >/dev/null || fail "install over the old mod (root.json → old genius-ai) failed"
   for f in main.js model.js mod.json; do cmp -s "$ROOT/herdr/genius-status/$f" "$HERDR_DIR/mods/genius-status/$f" || fail "$f not copied"; done
+  [ -e "$HERDR_DIR/mods/genius-status/avatar" ] && fail "the old in-shelf avatar art stayed in the mod"
   jq_py 'assert d["root"]==sys.argv[1]' "$HOMEDIR" <"$HERDR_DIR/mods/genius-status/root.json" || fail "root.json"
   jq_py 'assert d["tags"]=={"fo": "🔥 FO", "shop": "🛒 SH"}, d' <"$HOMEDIR/config/panel.json" || fail "tags not imported"
   jq_py 'assert d["jira"]=={"FO": "https://site.atlassian.net", "DOC": "https://site.atlassian.net", "STORE": "https://store.atlassian.net"}, d
@@ -548,7 +657,7 @@ JSON
   echo 'import { div } from "gpui-kit"; export const v_flex = div; export const h_flex = div;' >"$mods/gpui-base/index.js"
   echo '{"name": "herdr", "type": "module", "main": "index.js"}' >"$mods/herdr/package.json"
   cat >"$mods/herdr/index.js" <<'JSON'
-export const state = {};
+export const state = { "genius.waits.open": true };
 export const exec = async () => ({ code: 0, stdout: "{}", stderr: "" });
 export const readTextFile = async () => null; export const watchFolder = () => new Promise(() => {});
 export const appHome = () => "/nowhere"; export const run = () => null; export const notify = () => null;
@@ -558,6 +667,7 @@ export const props = () => ({ section: "panel" }); export const checking = () =>
 export const agents = () => [{ address: "t9", pane: "p9", status: "blocked", seq: 2, title: "worker", space_name: "S" },
   { address: "t8", pane: "p8", status: "working", seq: 1, title: "busy", space_name: "S" }];
 export const terminals = () => []; export const panes = () => [{ pane: "p9", cwd: "/x" }];
+export const spaces = () => state.spaces ?? [];
 JSON
   py --json >"$TMP/panel.json" || fail "panel json for node"
   cat >"$TMP/mod/run.mjs" <<'JSON'
@@ -604,7 +714,10 @@ const v = new Panel(); v.section = "panel"; v.root = "/r"; v.lang = "uk"; v.fold
 state["genius.panel"] = { panel: { ...p, tickets: [{ key: "STORE-441", kind: "jira", url: "https://store.atlassian.net/browse/STORE-441", title: "головний" }], focus: { items: [{ text: "Ф", done: false }, { text: "Г", done: true }], hands_off: ["не чіпаємо"], age_days: 4 } }, at: 1 };
 const flat = (n, out = []) => { if (n && typeof n === "object") { for (const k of n.kids ?? []) flat(k, out); } else if (n != null) out.push(String(n)); return out; };
 const text = flat(v.render()).join("\n");
-for (const s of ["🎯 Фокус", "🚫 не чіпаємо", "🙋 Чекає на тебе", "🎫 Тікети сесії", "STORE-441", "головний", "Requests", "чекає відповіді координатора", "фокус старий: 4 д"]) assert.ok(text.includes(s), `missing «${s}»`);
+for (const s of ["🎯 Фокус", "🚫 не чіпаємо", "🙋 Чекає на тебе", "🎫 Тікети сесії", "STORE-441", "головний", "фокус старий: 4 д"]) assert.ok(text.includes(s), `missing «${s}»`);
+assert.ok(!text.includes("Requests"), "the Requests block is back in the right panel");
+{ v.section = "requests"; const rq = flat(v.render()).join("\n"); v.section = "panel";
+  for (const s of ["Requests", "чекає відповіді координатора"]) assert.ok(rq.includes(s), `section requests: missing «${s}»`); }
 {
   const out = p.waiting.length - 1;
   state["genius.panel"] = { panel: { ...p, focus: { items: [{ text: "Вчорашня справа", done: false }], hands_off: [], stale: true, today: "2026-12-04",
@@ -638,6 +751,59 @@ for (const s of ["🎯 Фокус", "🚫 не чіпаємо", "🙋 Чекає
   state["genius.panel"] = { panel: { ...p, tickets: [{ key: "STORE-441", kind: "jira", url: "https://store.atlassian.net/browse/STORE-441", title: "головний" }], focus: { items: [{ text: "Ф", done: false }, { text: "Г", done: true }], hands_off: ["не чіпаємо"], age_days: 4 } }, at: 1 };
 }
 assert.deepEqual(unknown(), [], `not in gpui-kit: ${unknown()}`);
+// the avatar: its own window (opened and closed by the 🧑/👤 of the footer); a new wait is said while it is open
+{
+  const ap = { waiting: [
+    { id: "a", kind: "hold", project: "shop", tag: "🛍 SHOP", text: "🔥 Яку обкладинку брати", since: "2026-12-05T10:00:00Z" },
+    { id: "b", kind: "merge", project: "shop", tag: "", text: "x".repeat(120), since: "2026-12-06T10:00:00Z" },
+    { id: "c", kind: "hold", project: "blog", text: "Прод впав", red: true, since: "2026-12-07T09:00:00Z" },
+    { id: "d", kind: "hold", project: "other", text: "поза рамкою", muted: true, since: "2026-12-01T09:00:00Z" } ] };
+  assert.equal(m.newWaitPhrase, undefined, "the panel says new waits itself again: bin/genius nudge owns the phrases");
+  assert.deepEqual([m.avatarState({ code: 0, stdout: "on\n" }), m.avatarState({ code: 0, stdout: "off\n" }), m.avatarState({ code: 1, stdout: "on" }),
+    m.avatarState(null)], ["on", "off", "off", "off"]);
+  // the shelf is hidden until the footer's 🙋 N opens it, avatar or not
+  state["genius.waits.open"] = false; v.section = "panel"; state["genius.panel"] = { panel: ap, at: 1 };
+  { const ht = flat(v.render()).join("\n"); assert.ok(!ht.includes("Яку обкладинку брати"), `the shelf shows while closed: ${ht}`); }
+  state["genius.waits.open"] = true;
+  { const tk = { ...ap, tickets: [{ key: "STORE-441", kind: "jira", url: "https://x/browse/STORE-441", title: "т" }] };
+    state["genius.panel"] = { panel: tk, at: 1 };
+    v.avatar = "on"; assert.ok(!flat(v.render()).join("\n").includes("STORE-441"), "tickets show with the avatar open");
+    { const dk = flat(v.render()).join("\n"); assert.ok(dk.includes("🎯") && dk.indexOf("🎯") < dk.indexOf("Прод впав"), `focus is not pinned above the rest with the avatar: ${dk}`); }
+    state["genius.panel"] = { panel: { ...tk, feed: [{ at: "2026-12-08T09:00:00Z", kind: "you", project: "web", tag: "🌐 WEB", text: "PR готовий", url: "https://x/pull/1", key: "o1" },
+      { at: "2026-12-08T08:00:00Z", kind: "done", project: "", tag: "", text: "Зроблено", url: null, key: "d0" }] }, at: 1 };
+    { const fd = flat(v.render()).join("\n"); assert.ok(fd.includes("📜 Стрічка дня") && fd.includes("PR готовий") && fd.includes("Зроблено"), `feed: ${fd}`); }
+    assert.deepEqual(m.feedRows(state["genius.panel"].panel).map((r) => [r.mark, r.loud]), [["🙋", true], ["✅", false]]);
+    assert.equal(m.feedRows(state["genius.panel"].panel, { o1: true })[0].loud, false);
+    assert.equal(m.feedRows({ feed: [{ at: "2026-12-08T09:00:00Z", kind: "you", text: "x", key: "o2", seen: true }] })[0].loud, false);
+    { const ap2 = { feed: [{ at: "2026-12-08T10:00:00Z", kind: "event", text: "PR", key: "o9", new: true }, { at: "2026-12-08T09:00:00Z", kind: "away", text: "відійшов о 11:00 · повернувся о 12:10", key: "away1" }] };
+      assert.deepEqual(m.feedRows(ap2).map((r) => [r.fresh, r.away]), [[true, false], [false, true]]);
+      state["genius.panel"] = { panel: { ...state["genius.panel"].panel, feed: ap2.feed }, at: 1 };
+      assert.ok(flat(v.render()).join("\n").includes("відійшов о 11:00 · повернувся о 12:10"), "the away line is missing"); }
+    state.spaces = [{ id: "s1", name: "🌐 WEB", active: true, status: "working" }, { id: "s2", name: "🛍 SHOP", active: false, status: "blocked" }, { id: "s3", name: "blog", status: null }];
+    { const tm = flat(v.render()).join("\n"); assert.ok(tm.includes("👥 Команда") && tm.includes("🌐 WEB") && tm.includes("🛍 SHOP") && tm.includes("blog"), `team: ${tm}`); }
+    { const tr = m.teamRows(state.spaces, [{ space: "s2", status: "blocked", tab_name: "shop-b", program: { name: "Claude Code" } }, { space: "s1", status: "working", title: "web" }], w);
+      assert.deepEqual(tr.map((r) => [r.name, r.color, r.agents, r.asks]), [["🌐 WEB", "working", 1, 0], ["🛍 SHOP", "blocked", 1, 1], ["blog", "dim", 0, 0]]);
+      assert.ok(tr[1].tip.includes("Claude Code · shop-b · питає"), tr[1].tip); }
+    state.spaces = undefined;
+    v.avatar = "off"; assert.ok(!flat(v.render()).join("\n").includes("📜"), "the feed shows without the avatar");
+    v.avatar = "on";
+    v.avatar = "off"; assert.ok(flat(v.render()).join("\n").includes("STORE-441"), "tickets are gone without the avatar");
+    v.avatar = undefined; state["genius.panel"] = { panel: ap, at: 1 }; }
+  v.section = "panel"; v.lang = "uk"; state["genius.panel"] = { panel: ap, at: 1 };
+  for (const st of [undefined, "on", "off"]) {
+    v.avatar = st;
+    const lt = flat(v.render()).join("\n");
+    assert.ok(!lt.includes("✦") && !lt.includes("👤") && !lt.includes("🧑"), `the avatar chip is back in «Waits for you» (${st}): ${lt}`);
+    assert.ok(lt.includes("Яку обкладинку брати") && lt.includes("Прод впав"), `the list is gone with the avatar ${st}: ${lt}`);
+    assert.ok(!lt.includes("☰"), `the old list/avatar switch is back: ${lt}`);
+  }
+  assert.equal(v.toggleAvatar, undefined, "the panel toggles the avatar again");
+  assert.equal(m.words("uk").avatar_open, undefined);
+  assert.equal(v.avatarOn(), false); v.avatar = "on"; assert.equal(v.avatarOn(), true);
+  v.avatar = undefined;
+  assert.equal(m.avatarSummary, undefined, "the in-shelf avatar is back");
+  assert.deepEqual(unknown(), [], `not in gpui-kit: ${unknown()}`);
+}
 for (const sec of ["done", "requests", "tree"]) { v.section = sec; assert.ok(flat(v.render()).length > 0); }
 // the day's done work lives in the left column; the right panel has no done shelf and no tracked hours anywhere
 v.section = "panel"; assert.ok(!flat(v.render()).join("\n").includes("Done today"));
@@ -691,6 +857,7 @@ JSON
 
 test_waiting
 test_tickets
+test_tickets_closed
 test_no_ops_block
 test_tree_waits
 test_done_and_hours
