@@ -1,0 +1,8 @@
+{
+  "stale_days": 90,
+  "zones": {
+    "shop": "acme",
+    "shop-admin": "acme",
+    "blog": "other-client"
+  }
+}

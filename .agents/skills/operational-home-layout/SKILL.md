@@ -58,7 +58,10 @@ A product file never holds a name, a login, a host, a path of this owner, or a f
 To see whether all of this is in place and works, run `bin/genius check` (skill `bootstrap-diagnostics`).
 
 To read the knowledge base, use `bin/genius know list | search "<words>" | stats`. They show only what the owner
-signed. What may run without asking: `bin/genius gate list`.
+signed. What may run without asking: `bin/genius gate list`. An agent that has learned something worth keeping may
+file a draft with `bin/genius know propose "<text>" --project <name> --kind rule|decision|fact --source "<where from>"`
+(from the install's folder, so the draft lands in its `state/`). A draft is not a record: the owner signs it or drops it.
+`know sign`, `reject`, `verify` and `add` are the owner's.
 
 ## Examples
 

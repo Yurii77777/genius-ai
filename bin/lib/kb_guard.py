@@ -2,8 +2,9 @@
 
 A model's tool call is denied when it would make the base, add or drop a record, make or drop a gate decision
 (the Touch ID window must come only from the owner's own command), run the signing tool, or touch the folders of
-the base and of its lock. Reading through `bin/genius know list | search | stats` and `bin/genius gate list | test`
-stays open.
+the base and of its lock. Reading through `bin/genius know list | search | stats | drafts` and `bin/genius gate list | test`
+stays open, and so does `bin/genius know propose`: an agent may file a draft (unsigned, outside the base, never served);
+`know sign | reject | verify` are the owner's.
 
 It reads the command the way a shell does (bin/lib/actions.py): only a word in a command position counts. The same
 words inside a commit message, a quoted argument or a here-document are text and pass. A command whose syntax
@@ -19,12 +20,14 @@ import actions  # noqa: E402
 from kb import APP, DIR, LOCK  # noqa: E402
 
 DIRS = [os.path.realpath(DIR), os.path.realpath(LOCK)]
-KNOW_WRITES = {"init", "add", "drop"}
+# `propose` is the one write an agent may make: a draft outside the base, unsigned, never served. Signing, rejecting and
+# re-stamping a record stay the owner's.
+KNOW_WRITES = {"init", "add", "drop", "sign", "reject", "verify"}
 GATE_WRITES = {"allow", "deny", "ask", "drop", "slash"}
 OWNER = ("Only the owner writes the knowledge base and makes gate decisions: give them the exact `/know <text>`, "
          "`/gate …` or `! bin/genius …` to run. Do not try to get around it.")
 RAW = [                                              # the fallback for a command the shell reader cannot parse
-    (r"(genius['\"]?\s+know|know\.py['\"]?)\s+(init|add|drop)\b", "writing the knowledge base"),
+    (r"(genius['\"]?\s+know|know\.py['\"]?)\s+(init|add|drop|sign|reject|verify)\b", "writing the knowledge base"),
     (r"bin/genius['\"]?\s+init\b", "making the knowledge base"),
     (r"(genius['\"]?\s+gate|gate\.py['\"]?)\s+(allow|deny|ask|drop|slash)\b", "making a gate decision"),
     (r"know_slash\.py", "running the /know script"),
@@ -104,12 +107,18 @@ def selftest() -> int:
         ('bin/genius know add "x"', True), ("bin/genius know drop abc", True), ("bin/genius know init", True),
         ("bin/genius init", True), ("cd /x && ./bin/genius init", True), ("sudo bin/genius gate allow push shop main", True),
         ("bin/genius gate drop push shop main", True), ('bash -c "bin/genius know add x"', True),
+        ("bin/genius know sign abc123", True), ("bin/genius know reject abc123", True), ("bin/genius know verify abc123", True),
+        ("python3 -I bin/lib/know.py sign abc123", True), ("python3 -I bin/lib/know.py verify abc123", True),
+        ("/x/bin/genius know sign 'unclosed", True),
         ("python3 -I bin/lib/know.py add x", True), ("/usr/bin/python3 -I bin/lib/gate.py deny merge", True),
         ("python3 bin/lib/gate.py slash", True), ("python3 -I bin/lib/know_slash.py", True),
         (f'ls "{DIR}"', True), (f"cat '{base}'", True), ("ls ~/Library/Application\\ Support/" + APP + "/kb", True),
         (f'sqlite3 "{DIR}/knowledge.db" "select 1"', True), ("/x/kbkey sign k r", True),
         (f'echo $(cat "{base}")', True), ("bin/genius know add 'unclosed", True),
         # allowed: reading, and the same words as text
+        ('bin/genius know propose "never merge on friday" --project shop --kind rule --source agent', False),
+        ("bin/genius know drafts", False), ('python3 -I bin/lib/know.py propose "a rule of three words" --zone-wide', False),
+        ('git commit -m "bin/genius know sign abc, bin/genius know verify abc"', False),
         ('bin/genius know search "x"', False), ("bin/genius know stats", False), ("bin/genius know list", False),
         ("bin/genius gate list", False), ('bin/genius gate test "git push origin main"', False),
         ('git commit -m "run bin/genius init, then bin/genius know add a rule"', False),

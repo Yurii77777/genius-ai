@@ -3,6 +3,12 @@
     bin/genius know init                          a new empty base with a new key of the owner (never replaces one)
     bin/genius know add "<text>" [--project <name>] [--kind rule|decision|fact] [--source <where from>]
     bin/genius know drop <id>                     both written only after the owner's Touch ID
+    bin/genius know verify <id>                   «I checked it again today»: re-stamps last_verified (Touch ID)
+    bin/genius know propose "<text>" [--project p] [--kind k] [--source s] [--zone-wide]
+                                                  an AGENT files a draft: unsigned, never searched, never served
+    bin/genius know drafts                        the drafts waiting for the owner
+    bin/genius know sign <draft-id>               the owner turns a draft into a record (Touch ID)
+    bin/genius know reject <draft-id>             the owner drops a draft (no Touch ID: a draft is not in the signed list)
     bin/genius know search "<question>" [--project <name>] [-n 5] [--json]
     bin/genius know list | stats | reembed
     bin/genius know probe "<text>"                the scores a hook would see for this text, and which pass the gate
@@ -14,7 +20,17 @@
                                                   the answer; when something is found the turn goes on with it
 
 Only the owner writes, and only with Touch ID: a record is the owner's signature that the rule is theirs.
-Nothing is learned from logs, and no agent adds, changes or drops a record.
+Nothing is learned from logs, and no agent adds, changes or drops a record. An agent may only PROPOSE: a draft
+waits in state/know-drafts.db, outside the base, and no hook reads it. It becomes a record when the owner signs it.
+
+Every record carries last_verified, the day the owner last confirmed it (Touch ID: `add`, `sign`, `verify`). The hint
+a hook gives shows it, and a record not verified for `stale_days` (config/know.json, default 90) is marked stale.
+A base that is older than this field gives such a record its `at` as the day.
+
+Zones: config/know.json maps a project to a zone (a client). A record of a zone reaches a session of the same
+project; a session of another project of the same zone gets it only when the record was tagged --zone-wide; a
+session of another zone never gets it. A record with no project is general and reaches everyone. A project
+with no zone behaves as before. Template: docs/know.config.example.json.
 
 The search is a script, not an instruction that an agent may forget: a hook searches on every request and
 puts what it finds into the context. A record is given to a session once.
@@ -43,7 +59,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 try:                                                # the root-owned copy (bin/kb-lock): the install's folder is written next to it
@@ -69,6 +85,12 @@ ID_LIKE = re.compile(r"^(?=.*\d)[\w-]{3,}$")     # an article number, a ticket k
 KEY_LIKE = re.compile(r"^(?=.*\d)(?=.*[^\W\d_])[\w-]{4,}$")
 WEIGHT = {"rule": 1.25, "decision": 1.2, "fact": 1.0}
 MIN_WORDS = 3                 # «так», «ок» alone say nothing without their question
+STALE_DAYS = 90               # a record not verified for longer than this is marked stale (config/know.json: stale_days)
+CONFIG = os.path.join(ROOT, "config", "know.json")
+DRAFTS = os.path.join(ROOT, "state", "know-drafts.db")
+DRAFT_MAX = 1000              # characters: a draft is a rule, not an essay; the Touch ID window must show it whole
+KINDS = ("rule", "decision", "fact")      # a draft is never a «gate»: gate decisions are the owner's own act
+ZONE_WIDE = "zone"            # the value of `scope` for a record that the whole zone may read
 
 
 def db():
@@ -81,6 +103,10 @@ def db():
             text TEXT, context TEXT, model TEXT, vector BLOB, session TEXT);
         CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5(id UNINDEXED, text, context, tokenize='unicode61');
     """)
+    have = {r["name"] for r in c.execute("PRAGMA table_info(entries)")}
+    for column in ("last_verified", "scope"):     # an older base gets the columns in place; its records stay as signed:
+        if column not in have:                    # an empty last_verified reads as `at` and keeps the old digest
+            c.execute(f"ALTER TABLE entries ADD COLUMN {column} TEXT DEFAULT ''")
     return c
 
 
@@ -152,11 +178,12 @@ def embed(texts):
 
 
 def put(c, rec, vec):
-    c.execute("INSERT OR REPLACE INTO entries (id, at, project, kind, who, source, text, context, model, vector, session) "
-              "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+    c.execute("INSERT OR REPLACE INTO entries (id, at, project, kind, who, source, text, context, model, vector, session, "
+              "last_verified, scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
               (rec["id"], rec["at"], rec.get("project", ""), rec["kind"], rec.get("who", ""), rec.get("source", ""),
                rec["text"], rec.get("context", ""), MODEL if vec is not None else None,
-               vec.tobytes() if vec is not None else None, rec.get("session", "")))
+               vec.tobytes() if vec is not None else None, rec.get("session", ""),
+               rec.get("last_verified") or "", rec.get("scope") or ""))
     c.execute("DELETE FROM entries_fts WHERE id = ?", (rec["id"],))
     c.execute("INSERT INTO entries_fts (id, text, context) VALUES (?,?,?)", (rec["id"], rec["text"], rec.get("context", "")))
 
@@ -164,6 +191,64 @@ def put(c, rec, vec):
 def kb():
     import kb as module
     return module
+
+
+def config():
+    """config/know.json (the owner's, not in git): {"stale_days": 90, "zones": {"<project>": "<zone>"}}. A missing or
+    broken file is the same as an empty one: no zones, the default age."""
+    try:
+        with open(CONFIG, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def stale_days():
+    n = config().get("stale_days", STALE_DAYS)
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else STALE_DAYS
+
+
+def zone_of(project):
+    """The zone of a project, or "" when it has none."""
+    zones = config().get("zones")
+    if not project or not isinstance(zones, dict):
+        return ""
+    for name, zone in zones.items():
+        if isinstance(name, str) and isinstance(zone, str) and name.lower() == project.lower():
+            return zone
+    return ""
+
+
+def visible(r, project):
+    """May a session of `project` be given this record? One rule for the search and for the brief of a worker:
+    general records (no project) reach everyone; a project's own records reach its sessions; a record of a project
+    that has no zone is open as it always was; a record of a zoned project reaches only the sessions of the same zone,
+    and of another project of that zone only when the record is tagged zone-wide. Never across zones."""
+    owner = r["project"] or ""
+    if not owner or owner == project:
+        return True
+    zone = zone_of(owner)
+    if not zone:
+        return True
+    return bool(project) and zone_of(project) == zone and kb().field(r, "scope") == ZONE_WIDE
+
+
+def verified_on(r):
+    """The day (YYYY-MM-DD) the owner last confirmed the record: last_verified, or `at` for a record that has none."""
+    return (kb().field(r, "last_verified") or r["at"] or "")[:10]
+
+
+def is_stale(r, today=None):
+    try:
+        age = ((today or datetime.now().astimezone().date()) - date.fromisoformat(verified_on(r))).days
+    except ValueError:
+        return True                                 # a date that cannot be read cannot be trusted as fresh
+    return age > stale_days()
+
+
+def now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def owner_write(new, drop, reason):
@@ -189,11 +274,84 @@ def owner_write(new, drop, reason):
     print(f"written: {len(new)} added, {len(drop)} removed; {len(ids)} in the base")
 
 
-def add(text, project, kind, source):
+def record(text, project, kind, source, zone_wide=False):
+    """A new record, verified today: the owner's signature is the confirmation."""
     text = text.strip()
-    rec = {"id": hashlib.sha1(text.encode()).hexdigest()[:16], "at": datetime.now().astimezone().isoformat(timespec="seconds"),
-           "project": project, "kind": kind, "who": "owner", "source": source or "owner", "text": text, "context": ""}
-    owner_write([rec], [], f"{APP}: write into the knowledge base: «{text[:250]}»")
+    at = now()
+    return {"id": hashlib.sha1(text.encode()).hexdigest()[:16], "at": at, "last_verified": at,
+            "project": project, "kind": kind, "who": "owner", "source": source or "owner", "text": text, "context": "",
+            "scope": ZONE_WIDE if zone_wide else ""}
+
+
+def add(text, project, kind, source, zone_wide=False):
+    rec = record(text, project, kind, source, zone_wide)
+    owner_write([rec], [], f"{APP}: write into the knowledge base: «{rec['text'][:250]}»")
+
+
+def verify(rid):
+    """The owner confirms a record again: last_verified is today. A signed field, so it is Touch ID like any write."""
+    row = db().execute("SELECT * FROM entries WHERE id = ?", (rid,)).fetchone()
+    if row is None or kb().trusted().get(rid) != kb().digest(row):
+        sys.exit(f"no signed record «{rid}»")
+    rec = dict(row)
+    rec["last_verified"] = now()
+    owner_write([rec], [], f"{APP}: the record is still true, verified today: «{rec['text'][:250]}»")
+
+
+# ---------------------------------------------------------------- drafts: an agent proposes, the owner signs
+
+def drafts_db():
+    """The queue of drafts: its own file in state/, not the base. Nothing here is signed and nothing here is searched."""
+    os.makedirs(os.path.dirname(DRAFTS), exist_ok=True)
+    c = sqlite3.connect(DRAFTS)
+    c.row_factory = sqlite3.Row
+    c.execute("CREATE TABLE IF NOT EXISTS drafts (id TEXT PRIMARY KEY, at TEXT, project TEXT, kind TEXT, source TEXT, "
+              "text TEXT, scope TEXT)")
+    return c
+
+
+def propose(text, project, kind, source, zone_wide=False):
+    """The one write an agent may make: a draft. It is not a record until the owner signs it."""
+    text = text.strip()
+    if len(text.split()) < MIN_WORDS:
+        sys.exit(f"not filed: a draft needs at least {MIN_WORDS} words")
+    if len(text) > DRAFT_MAX:
+        sys.exit(f"not filed: a draft is at most {DRAFT_MAX} characters (it is {len(text)})")
+    if kind not in KINDS:
+        sys.exit(f"not filed: the kind of a draft is one of {', '.join(KINDS)}")
+    rid = hashlib.sha1(text.encode()).hexdigest()[:16]
+    c = drafts_db()
+    c.execute("INSERT OR REPLACE INTO drafts (id, at, project, kind, source, text, scope) VALUES (?,?,?,?,?,?,?)",
+              (rid, now(), project, kind, source or "agent", text, ZONE_WIDE if zone_wide else ""))
+    c.commit()
+    print(f"draft {rid} filed. It is not a record: the owner signs it with `bin/genius know sign {rid}` "
+          f"or drops it with `bin/genius know reject {rid}`")
+
+
+def draft_rows():
+    return drafts_db().execute("SELECT * FROM drafts ORDER BY at").fetchall() if os.path.exists(DRAFTS) else []
+
+
+def sign_draft(rid):
+    c = drafts_db()
+    d = c.execute("SELECT * FROM drafts WHERE id = ?", (rid,)).fetchone()
+    if d is None:
+        sys.exit(f"no draft «{rid}» (bin/genius know drafts)")
+    rec = record(d["text"], d["project"], d["kind"], d["source"] or "agent draft", d["scope"] == ZONE_WIDE)
+    owner_write([rec], [], f"{APP}: sign the draft of an agent into the knowledge base · {d['project'] or 'general'} · "
+                           f"{d['kind']}: «{d['text'][:250]}»")
+    c.execute("DELETE FROM drafts WHERE id = ?", (rid,))
+    c.commit()
+
+
+def reject_draft(rid):
+    """No Touch ID: Touch ID signs the list of records, and a draft is not in it. Nothing signed changes."""
+    c = drafts_db()
+    if c.execute("SELECT 1 FROM drafts WHERE id = ?", (rid,)).fetchone() is None:
+        sys.exit(f"no draft «{rid}» (bin/genius know drafts)")
+    c.execute("DELETE FROM drafts WHERE id = ?", (rid,))
+    c.commit()
+    print(f"draft {rid} dropped")
 
 
 def search(query, project, limit, skip_session=""):
@@ -245,6 +403,8 @@ def search(query, project, limit, skip_session=""):
             continue    # a gate decision is read by bin/lib/gate.py by its exact key, never offered as a hint
         if skip_session and r["project"] and not project:
             continue    # outside the tool and its projects a hook gives only the general records (no project)
+        if not visible(r, project):
+            continue    # another zone's record never reaches this session
         s *= WEIGHT.get(r["kind"], 1.0)
         if project and r["project"] == project:
             s *= 1.15                                               # this project's knowledge first, the rest still counts
@@ -254,13 +414,15 @@ def search(query, project, limit, skip_session=""):
 
 
 def of_project(project):
-    """Every signed record of one project (rules first, then decisions, then facts; newest first in each)."""
+    """Every signed record of one project, and the zone-wide ones of its zone (rules first, then decisions, then facts)."""
     if not project or not os.path.exists(DB):
         return []
     signed = kb().trusted()
     order = {"rule": 0, "decision": 1, "fact": 2}
-    rows = [r for r in db().execute("SELECT * FROM entries WHERE project = ? AND kind != 'gate'", (project,))
-            if signed.get(r["id"]) == kb().digest(r)]
+    zone = zone_of(project)
+    rows = [r for r in db().execute("SELECT * FROM entries WHERE (project = ? OR scope = ?) AND kind != 'gate'",
+                                    (project, ZONE_WIDE if zone else None))      # zone-wide records of the zone's other projects
+            if signed.get(r["id"]) == kb().digest(r) and visible(r, project)]
     return sorted(rows, key=lambda r: (order.get(r["kind"], 3), r["at"] or ""), reverse=False)
 
 
@@ -298,7 +460,10 @@ def give(found, session, event, lead):
         return False
     lines = [lead]
     for s, r in fresh:
-        lines.append(f"- [{r['source']} · {r['project'] or '—'} · {r['kind']}] {r['text']}")   # the owner's record, whole
+        day = verified_on(r) or "?"
+        mark = (f"перевірено {day} · ЗАСТАРІЛЕ (понад {stale_days()} дн.): перевір, чи це ще так, перш ніж спиратися"
+                if is_stale(r) else f"перевірено {day}")
+        lines.append(f"- [{r['source']} · {r['project'] or '—'} · {r['kind']} · {mark}] {r['text']}")   # the owner's record, whole
         if r["context"]:
             lines.append("  " + r["context"].replace("\n", "\n  "))
     seen["ids"] = (seen["ids"] + [r["id"] for _, r in fresh])[-400:]
@@ -310,7 +475,8 @@ def give(found, session, event, lead):
 LEAD = ("[knowledge of the owner] What the owner wrote into the knowledge base, found by search for {what} "
         "(most relevant first). Use it instead of asking again, and name the source when you rely on it. "
         "The current message wins when they disagree, and a record never replaces the owner's word for a merge, "
-        "a write to prod, money, or a delete.")
+        "a write to prod, money, or a delete. Each record says the day the owner last verified it; one marked "
+        "ЗАСТАРІЛЕ may be out of date: say so when you rely on it, and do not act on it alone.")
 
 
 def last_words(transcript):
@@ -443,18 +609,23 @@ def main():
     as_json = "--json" in a
     if as_json:
         a.remove("--json")
-    if a and a[0] in ("search", "list", "reembed", "stats", "probe") and not os.path.exists(DB):
+    zone_wide = "--zone-wide" in a
+    if zone_wide:
+        a.remove("--zone-wide")
+    if a and a[0] in ("search", "list", "reembed", "stats", "probe", "verify") and not os.path.exists(DB):
         sys.exit("there is no base yet — the owner runs `bin/genius know init`")
     if len(a) == 2 and a[0] == "search":
-        found, vectors = search(a[1], project, n)
+        found, vectors = search(a[1], project or project_of(os.getcwd()), n)
         if as_json:
-            print(json.dumps([{"score": round(s, 3), **{k: r[k] for k in ("at", "project", "kind", "who", "source", "text", "context")}}
+            print(json.dumps([{"score": round(s, 3), **{k: r[k] for k in ("at", "project", "kind", "who", "source", "text", "context")},
+                               "last_verified": verified_on(r), "stale": is_stale(r)}
                               for s, r, _cos, _exact in found], ensure_ascii=False, indent=2))
             return
         if not vectors:
             print("(the local embedding model did not answer: exact words only)")
         for s, r, _cos, _exact in found:
-            print(f"{s:.2f} · {r['kind']} · {r['project'] or '—'} · {r['source']}")
+            print(f"{s:.2f} · {r['kind']} · {r['project'] or '—'} · {r['source']} · verified {verified_on(r)}"
+                  + (" · STALE" if is_stale(r) else ""))
             print("   " + r["text"][:400].replace("\n", "\n   "))
         if not found:
             print("nothing found")
@@ -465,7 +636,20 @@ def main():
             mark = "pass" if (exact or cos >= HOOK_MIN) else "    "
             print(f"  {mark}  cos {cos:.3f}{' key' if exact else '    '}  {(r['project'] or '—')[:14]:<14} {r['text'][:80]}")
     elif len(a) == 2 and a[0] == "add":
-        add(a[1], project, kind, source)
+        add(a[1], project, kind, source, zone_wide)
+    elif len(a) == 2 and a[0] == "propose":
+        propose(a[1], project, kind, source, zone_wide)
+    elif a == ["drafts"]:
+        rows = draft_rows()
+        for r in rows:
+            print(f"{r['id']} · {r['project'] or '—'} · {r['kind']}{' · zone-wide' if r['scope'] else ''} · {r['source']} · {r['text']}")
+        print(f"{len(rows)} draft(s) waiting for the owner: bin/genius know sign <id> | reject <id>" if rows else "no drafts")
+    elif len(a) == 2 and a[0] == "sign":
+        sign_draft(a[1])
+    elif len(a) == 2 and a[0] == "reject":
+        reject_draft(a[1])
+    elif len(a) == 2 and a[0] == "verify":
+        verify(a[1])
     elif len(a) == 2 and a[0] == "drop":
         if a[1] not in kb().trusted():
             sys.exit(f"no record «{a[1]}»")
@@ -474,7 +658,8 @@ def main():
         signed = kb().trusted()
         for r in db().execute("SELECT * FROM entries ORDER BY project, at"):
             if signed.get(r["id"]) == kb().digest(r):
-                print(f"{r['id']} · {r['project'] or '—'} · {r['kind']} · {r['text']}")
+                print(f"{r['id']} · {r['project'] or '—'} · {r['kind']} · verified {verified_on(r)}"
+                      f"{' · STALE' if is_stale(r) else ''}{' · zone-wide' if kb().field(r, 'scope') else ''} · {r['text']}")
     elif a == ["reembed"]:
         c = db()
         rows = [dict(r) for r in c.execute("SELECT * FROM entries WHERE vector IS NULL OR model IS NOT ?", (MODEL,))]
@@ -504,11 +689,17 @@ def main():
             print(f"  vectors: off — the model is missing or the server does not answer: ollama pull {MODEL} && bin/genius know reembed")
         else:
             print("  vectors: on (local, nothing leaves this computer)")
+        signed = k.trusted()
+        stale = [r for r in c.execute("SELECT * FROM entries WHERE kind != 'gate'") if signed.get(r["id"]) == k.digest(r) and is_stale(r)]
+        print(f"  stale (not verified for over {stale_days()} days): {len(stale)}" + (" — bin/genius know verify <id>" if stale else ""))
+        print(f"  drafts waiting for the owner: {len(draft_rows())}")
         for r in c.execute("SELECT project, kind, count(*) AS n, sum(vector IS NULL) AS bare FROM entries GROUP BY 1, 2 ORDER BY 1, 2"):
             print(f"  {r['project'] or '—'} · {r['kind']}: {r['n']}" + (f" ({r['bare']} without a vector)" if r["bare"] else ""))
     else:
         sys.exit('usage: bin/genius know init | search "<question>" [--project p] [-n 5] [--json] | add "<text>" [--project p] '
-                 "[--kind rule|decision|fact] [--source s] | drop <id> | list | reembed | stats | probe \"<text>\"")
+                 "[--kind rule|decision|fact] [--source s] [--zone-wide] | drop <id> | verify <id> | "
+                 'propose "<text>" [--project p] [--kind k] [--source s] [--zone-wide] | drafts | sign <draft-id> | reject <draft-id> | '
+                 "list | reembed | stats | probe \"<text>\"")
 
 
 if __name__ == "__main__":

@@ -87,6 +87,24 @@ A record of the knowledge base can belong to one project:
 
 In a session of that project, its records come first.
 
+### Zones: one client, several projects
+
+Records of one client may be shared by its projects, and must never reach another client's session.
+Copy `docs/know.config.example.json` to `config/know.json` (not in git) and map each project to a zone:
+
+```json
+{ "stale_days": 90, "zones": { "shop": "acme", "shop-admin": "acme", "blog": "other-client" } }
+```
+
+| a session of | gets |
+|---|---|
+| the record's own project | the record |
+| another project of the same zone | the record only if it is tagged `--zone-wide` (`bin/genius know add "<text>" --project shop --zone-wide`) |
+| a project of another zone, a project with no zone, or no project | no record of a zoned project |
+
+A record with no project is general and reaches every session. A project with no zone, and its records, work as before.
+The same rule holds for the hooks, for `know search`, and for the rules put into a worker's instructions.
+
 ## Which model takes which work
 
 `config/crew-dispatch.json` is your map: for each kind of work, a chain of profiles, best first.
@@ -342,6 +360,9 @@ From then on you do nothing. The hooks search the base by themselves:
 | the agent ends its turn with a question | the question; when the base answers it, the agent goes on |
 
 A record is given to a session once. A weak match gives nothing: the hooks prefer silence to a wrong hint.
+Each hint says when you last confirmed the record (`перевірено 2026-12-01`). A record not confirmed for more than
+`stale_days` (default 90, in `config/know.json`) is marked `ЗАСТАРІЛЕ`: the agent is told to check it before it relies on it.
+`bin/genius know verify <id>` says «it is still true» and moves the date to today (Touch ID).
 A «?» inside a quotation, code or a table of the agent's reply is not taken for a question to you.
 
 In a terminal:
@@ -352,8 +373,24 @@ bin/genius know search "release"      # search the base
 bin/genius know probe "<a request>"   # the scores a hook sees for this text, and which records pass its gate
 bin/genius know stats                 # counts, signature, search by meaning on or off
 bin/genius know drop <id>             # remove a record (Touch ID)
+bin/genius know verify <id>           # «still true»: last_verified becomes today (Touch ID)
+bin/genius know drafts                # what the agents proposed and you have not decided
+bin/genius know sign <draft-id>       # a draft becomes a record (Touch ID shows the text)
+bin/genius know reject <draft-id>     # drop a draft (no Touch ID: a draft is not in the signed list)
 bin/genius know reembed               # after you install Ollama: give the old records a vector
 ```
+
+### Agents propose, you sign
+
+An agent may not write a record. It may file a draft:
+
+```sh
+bin/genius know propose "<text>" --project my-app --kind rule --source "agent: what it was doing" [--zone-wide]
+```
+
+A draft is kept in `state/know-drafts.db`, outside the base. It is not signed, no hook reads it, and no search finds it.
+You see the queue with `know drafts`; `know sign` makes a draft a record (the text is shown in the Touch ID window), and
+`know reject` drops it. A draft is never signed by itself. An agent runs `propose` from this folder, so the queue is the one you read.
 
 ## Skills
 
@@ -383,6 +420,8 @@ A handoff and a brief always have the same four sections: Needs you · Done · R
 | your language, voice, gender and the assistant's name | `genius.config.json` in this folder (not in git) |
 | your projects: the list and the clones | `data/projects.md`, `projects/` in this folder (not in git) |
 | your style | `.claude/settings.local.json` in this folder (not in git) |
+| your zones and the age of a stale record | `config/know.json` in this folder (not in git); the template is `docs/know.config.example.json` |
+| the drafts that agents proposed | `state/know-drafts.db` in this folder (not in git) |
 | the voice models and their environment | `voice/models`, `voice/.venv`, `voice/tools` in this folder (not in git) |
 | which records each session already got | `state/` in this folder (not in git) |
 
@@ -393,8 +432,10 @@ Nothing of yours is in the repo, and nothing leaves your Mac. Embeddings are mad
 - A record counts only when its hash is in a list that your key signed. A row written straight into the
   database is not in the list: no hook shows it, and your next write removes it.
 - The key signs only after Touch ID (or your Mac password). No script can sign for you.
-- A guard hook refuses an agent's call that would add or drop a record, run the signing tool, or touch the
-  folder of the base. `init`, `/know` and `drop` are your own acts.
+- A guard hook refuses an agent's call that would add, drop, sign or re-stamp a record, run the signing tool, or touch the
+  folder of the base. `init`, `/know`, `drop`, `sign` and `verify` are your own acts. The one write an agent may make is
+  `know propose`: a draft that is not in the base.
+- The day you last confirmed a record and its zone tag are in the signed hash too: a row changed around the signature is not served.
 
 ### The lock (optional, stronger)
 
@@ -409,6 +450,8 @@ sudo bin/kb-lock uninstall
 `install` copies the checking code, your public key and the signing tool to a folder that only root can change,
 and adds the hooks to the system settings of Claude Code. Then the hooks run in every Claude Code session on
 this Mac, in any folder, and no session can remove them. Run `install` again after you update the code.
+It matters after the update that added last_verified, drafts and zones: until then the root-owned copy does not know the
+new fields, and a record written with them is not served.
 
 ## Start over
 

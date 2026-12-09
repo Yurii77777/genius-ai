@@ -2,7 +2,8 @@
 
 <DIR>/manifest.json  {"ids": {id: sha256 of the record}}
 <DIR>/manifest.sig   its signature by the owner's Secure Enclave key (bin/lib/kbkey.swift)
-A reader takes only records whose hash is in a list with a valid signature. A row written any other way
+A reader takes only records whose hash is in a list with a valid signature. The hash covers the date the owner
+last verified the record and its zone tag too, so neither can be moved by a row written around the signature. A row written any other way
 (sqlite, a script, an agent) is not in the list: no hook shows it and the next write by the owner drops it.
 """
 import base64
@@ -27,10 +28,25 @@ KEY = os.path.join(DIR, "key.data")
 PUB = os.path.join(LOCK if LOCKED else DIR, "pub.pem")
 TOOL = os.path.join(LOCK if LOCKED else DIR, "kbkey")
 FIELDS = ("id", "at", "project", "kind", "source", "text", "context")
+# Added later, signed only when they carry a value: a record written before them keeps the digest it was signed with,
+# so the owner's old signatures stay valid. Once set, a change of either (a re-stamp, a zone tag) needs a new signature.
+OPTIONAL = ("last_verified", "scope")
+
+
+def field(r, k):
+    """A column of a database row or a key of a dict; "" when the column does not exist yet (a base not migrated)."""
+    try:
+        return r[k] or ""
+    except (KeyError, IndexError):
+        return ""
 
 
 def digest(r):
-    return hashlib.sha256(json.dumps([r[k] or "" for k in FIELDS], ensure_ascii=False).encode()).hexdigest()
+    vals = [field(r, k) for k in FIELDS]
+    extra = [[k, field(r, k)] for k in OPTIONAL if field(r, k)]
+    if extra:
+        vals.append(extra)
+    return hashlib.sha256(json.dumps(vals, ensure_ascii=False).encode()).hexdigest()
 
 
 def verified(body, sig):
