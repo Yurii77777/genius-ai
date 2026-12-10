@@ -1,38 +1,48 @@
 #!/usr/bin/env bash
-# fm-auto-release.sh - release a scout whose report is delivered, or a ship
-# worker that opens no PR (pr=none) and pushed its branch, so nobody tears it
-# down by hand.
+# fm-auto-release.sh - release a finished worker, so a slot is never held by
+# work that is over, and start the queued work that was waiting for the slot.
 #
 # Usage:
 #   fm-auto-release.sh tick
 #
-# Opt-in by the local, gitignored presence flag config/auto-release (see
-# docs/configuration.md "Auto release"). Without the flag, tick exits after one
-# file test and reads nothing else. bin/fm-watch.sh runs tick on each check
-# sweep, after bin/fm-park.sh tick.
+# On by default. The local, gitignored flag config/no-auto-release opts a home
+# out (docs/configuration.md "Auto release"); with it, tick exits after one file
+# test and reads nothing else. bin/fm-watch.sh runs tick on each check sweep,
+# after bin/fm-park.sh tick. The same sweep's merged-lane cleanup
+# (bin/fm-park.sh land) is on by default for the same reason.
 #
 # A task is released only when ALL of this holds:
-#   - it is a scout (kind=scout) whose data/<id>/report.md exists, or a ship
-#     worker (kind=ship) whose record carries mode=direct-PR and pr_policy=none
-#     (its brief's Delivery contract line says pr=none: it pushes its branch and
-#     opens no PR) and no pr=, whose copy is clean and whose HEAD is reachable
-#     from a remote-tracking ref other than the no-mistakes mirror
-#     (bin/fm-dod-lib.sh's fm_dod_named_head_on_surviving_ref);
-#   - it is not parked on review;
+#   - it is a scout (kind=scout) whose data/<id>/report.md exists, or a direct-PR
+#     ship worker (kind=ship, mode=direct-PR) that
+#       * opens no PR (pr_policy=none, no pr=), or
+#       * has reported its PR ready (pr= recorded): the worker waits on CI,
+#         review or the owner's merge and runs no step, so a further fix goes to
+#         a NEW worker on the PR branch, never back into this one;
+#     whose copy is clean and whose HEAD is reachable from a remote-tracking ref
+#     other than the no-mistakes mirror (bin/fm-dod-lib.sh's
+#     fm_dod_named_head_on_surviving_ref);
+#   - a scout is not parked on review (a ship lane parked on review is
+#     released: its agent is already stopped);
 #   - its newest crew-declared status (the line bin/fm-classify-lib.sh's
 #     last_crew_status_line reads) is `done`;
-#   - bin/fm-crew-state.sh reads it as `state: done`, so a task whose pane is
-#     still working is left alone;
+#   - bin/fm-crew-state.sh reads it as `state: done` (a ship lane parked on
+#     review: `state: parked`), so a task whose pane is still working is left
+#     alone;
 #   - bin/fm-captain-hold.sh complete <id> --none accepts the attestation: that
 #     command refuses while a captain decision is still open in the status
 #     stream, and such a task is skipped silently (the coordinator already
 #     holds that decision).
 # A local-only ship worker is never released: its branch is not on a remote
-# until firstmate merges it. A ship worker with a PR of its own is never
-# released here either; the merge poll and bin/fm-park.sh own that lane.
+# until firstmate merges it.
 # The release is then bin/fm-teardown.sh <id>, never --force, so every teardown
 # gate (report, captain-call completion, unlanded work, endpoint close) still
 # applies and is the one owner of what "safe to remove" means.
+#
+# After a release: one line in the day's feed ("Звільнила слот: <id>", through
+# bin/genius feed add), and every spawn that bin/fm-spawn.sh deferred for
+# capacity of the same project (state/.deferred-spawn-<id>) is replayed, oldest
+# first, until one defers again. A replay runs detached; the record is deleted
+# before it starts, so a spawn that defers again writes a new one.
 #
 # A teardown that refuses stays a refusal: tick prints ONE line per task and
 # per distinct refusal text, `release-refused <id>: <reason>`, which the watcher
@@ -47,7 +57,8 @@
 # external command by FM_AUTO_RELEASE_ACTION_SECS (default 120).
 #
 # Test seams, the same pattern as bin/fm-park.sh: FM_AUTO_RELEASE_CREW_STATE_BIN,
-# FM_AUTO_RELEASE_HOLD_BIN, FM_AUTO_RELEASE_TEARDOWN_BIN.
+# FM_AUTO_RELEASE_HOLD_BIN, FM_AUTO_RELEASE_TEARDOWN_BIN,
+# FM_AUTO_RELEASE_FEED_BIN, FM_AUTO_RELEASE_REPLAY_FOREGROUND=1 (replay waits).
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -76,6 +87,7 @@ HOLD_BIN="${FM_AUTO_RELEASE_HOLD_BIN:-$SCRIPT_DIR/fm-captain-hold.sh}"
 TEARDOWN_BIN="${FM_AUTO_RELEASE_TEARDOWN_BIN:-$SCRIPT_DIR/fm-teardown.sh}"
 ACTION_SECS="${FM_AUTO_RELEASE_ACTION_SECS:-120}"
 MAX_PER_TICK="${FM_AUTO_RELEASE_MAX:-3}"
+FEED_BIN="${FM_AUTO_RELEASE_FEED_BIN:-$SCRIPT_DIR/genius}"
 LOG="$STATE/auto-release.log"
 
 release_log() {  # <line>
@@ -84,22 +96,24 @@ release_log() {  # <line>
 
 # eligible <id> <meta>: 0 when the task may be released now.
 eligible() {
-  local id=$1 meta=$2 kind last verb crew wt project mode sha
+  local id=$1 meta=$2 kind last verb crew wt project mode sha pr
   kind=$(fm_meta_get "$meta" kind)
   case "$kind" in
-    scout) [ -f "$DATA/$id/report.md" ] || return 1 ;;
+    scout)
+      [ -f "$DATA/$id/report.md" ] || return 1
+      [ ! -e "$STATE/$id.review-park" ] || return 1
+      ;;
     ship)
-      # Only a direct-PR ship whose brief says it opens no PR (pr=none, kept in
-      # the record as pr_policy=none). local-only is never released here: its
+      # Only a direct-PR ship: one that opens no PR (pr_policy=none) or one that
+      # reported its PR ready (pr=). local-only is never released here: its
       # branch is not on a remote until firstmate merges it.
-      [ "$(fm_meta_get "$meta" pr_policy)" = none ] || return 1
       mode=$(fm_meta_get "$meta" mode)
       [ "$mode" = direct-PR ] || return 1
-      [ -z "$(fm_meta_get "$meta" pr)" ] || return 1
+      pr=$(fm_meta_get "$meta" pr)
+      [ -n "$pr" ] || [ "$(fm_meta_get "$meta" pr_policy)" = none ] || return 1
       ;;
     *) return 1 ;;
   esac
-  [ ! -e "$STATE/$id.review-park" ] || return 1
   last=$(last_crew_status_line "$STATE/$id.status")
   verb=$(status_line_verb "$last")
   [ "$verb" = done ] || return 1
@@ -115,13 +129,52 @@ eligible() {
   crew=$(FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_CREW_STATE_NO_FORGE=1 \
     fm_run_timed "$ACTION_SECS" "$CREW_STATE_BIN" "$id" 2>/dev/null | head -n 1) || return 1
   case "$crew" in 'state: done'*) return 0 ;; esac
+  if [ "$kind" = ship ] && [ -e "$STATE/$id.review-park" ]; then
+    case "$crew" in 'state: parked'*) return 0 ;; esac
+  fi
   return 1
+}
+
+# project_name <meta>: the registered project's name (its clone directory).
+project_name() {
+  local project
+  project=$(fm_meta_get "$1" project)
+  [ -n "$project" ] || return 0
+  basename "$project"
+}
+
+# replay_deferred <project-name>: start the spawns bin/fm-spawn.sh deferred for
+# capacity of this project, oldest first, until one defers again (exit 75). The
+# records are deleted before the replay starts. The replay is one detached job
+# that outlives the watcher sweep; its output goes to state/auto-release.log.
+replay_deferred() {
+  local project=$1 rec cmd script="" n=0
+  [ -n "$project" ] || return 0
+  # shellcheck disable=SC2012,SC2045
+  for rec in $(ls -tr "$STATE"/.deferred-spawn-* 2>/dev/null); do
+    [ -f "$rec" ] || continue
+    [ "$(sed -n '1s/^# project=//p' "$rec")" = "$project" ] || continue
+    cmd=$(sed -n '2p' "$rec")
+    rm -f -- "$rec"
+    [ -n "$cmd" ] || continue
+    n=$((n + 1))
+    release_log "replay deferred spawn $(basename "$rec" | sed 's/^\.deferred-spawn-//')"
+    script="$script($cmd) >> $(printf '%q' "$LOG") 2>&1 || [ \$? -ne 75 ] || exit 0
+"
+  done
+  [ "$n" -gt 0 ] || return 0
+  if [ "${FM_AUTO_RELEASE_REPLAY_FOREGROUND:-0}" = 1 ]; then
+    bash -c "$script" </dev/null >/dev/null 2>&1 || true
+  else
+    ( exec </dev/null >/dev/null 2>&1; nohup bash -c "$script" & ) >/dev/null 2>&1 || true
+  fi
 }
 
 # release_one <id>: attest the empty decision inventory, then tear down. Prints
 # a `release-refused` line for a teardown refusal that is new since the last one.
 release_one() {
-  local id=$1 out rc=0 why marker
+  local id=$1 out rc=0 why marker pname
+  pname=$(project_name "$STATE/$id.meta")
   marker="$STATE/.auto-release-refused-$id"
   if ! FM_HOME="$FM_HOME" fm_run_timed "$ACTION_SECS" "$HOLD_BIN" complete "$id" --none >/dev/null 2>&1; then
     return 0
@@ -131,6 +184,8 @@ release_one() {
     0|4)
       rm -f -- "$marker"
       release_log "released $id (teardown exit $rc)"
+      GENIUS_HOME="$FM_HOME" "$FEED_BIN" feed add "Звільнила слот: $id" --project "$pname" >/dev/null 2>&1 || true
+      replay_deferred "$pname"
       ;;
     *)
       why=$(printf '%s\n' "$out" | grep -m1 -E 'REFUSED|^error|refus' || printf '%s\n' "$out" | tail -n 1)
@@ -146,7 +201,7 @@ release_one() {
 
 cmd_tick() {
   local meta id handled=0
-  [ -e "$CONFIG/auto-release" ] || return 0
+  fm_auto_release_on "$CONFIG" || return 0
   [ -d "$STATE" ] || return 0
   fm_lock_try_acquire "$STATE/.auto-release-tick.lock" || return 0
   trap 'fm_lock_release "$STATE/.auto-release-tick.lock"' EXIT

@@ -451,6 +451,13 @@ fm_afk_daemon_owns_supervision() {
   [ "$current" = "$recorded" ]
 }
 
+# fm_auto_release_on <config-dir>: 0 unless config/no-auto-release opts the home
+# out. Releasing a finished worker is on by default (bin/fm-auto-release.sh owns
+# the contract): a slot a finished worker keeps is a slot queued work waits for.
+fm_auto_release_on() {
+  [ ! -e "$1/no-auto-release" ]
+}
+
 # fm_afk_mode <state>
 # The single owner of reading state/.afk's declared mode. Always prints
 # exactly one of "away" or "quiet" and always succeeds - every caller gets a

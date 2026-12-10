@@ -686,9 +686,10 @@ cmd_resume() {
 
 # --- land ------------------------------------------------------------------
 
-# Parked lanes always clean up; other lanes require explicit home opt-in.
+# Parked lanes always clean up; so do other merged lanes unless
+# config/no-auto-release opts the home out (bin/fm-auto-release.sh).
 land_eligible() {  # <id>
-  [ -e "$(record_path "$1")" ] || [ -e "$CONFIG/auto-land" ]
+  [ -e "$(record_path "$1")" ] || [ -e "$CONFIG/auto-land" ] || fm_auto_release_on "$CONFIG"
 }
 
 cmd_land() {

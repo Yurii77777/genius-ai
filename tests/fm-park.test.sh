@@ -953,9 +953,10 @@ test_tick_parks_clean_idle_lanes_only_when_opted_in() {
 test_land_requires_opt_in_but_always_cleans_parked() {
   local w out rc
   w=$(make_world land-off "$GH_URL")
+  : > "$w/config/no-auto-release"
   out=$(run_park "$w" land lane --if-eligible 2>&1)
-  [ -z "$out" ] && [ ! -e "$w/teardown.log" ] || fail "land: acted without config/auto-land: $out"
-  : > "$w/config/auto-land"
+  [ -z "$out" ] && [ ! -e "$w/teardown.log" ] || fail "land: acted under config/no-auto-release: $out"
+  rm -f "$w/config/no-auto-release"
   out=$(run_park "$w" land lane --if-eligible 2>&1)
   [ "$out" = "cleaned up lane: PR $GH_URL merged; lane torn down and its working copy returned" ] || fail "land: $out"
   [ "$(cat "$w/teardown.log")" = lane ] || fail "land: teardown was not called exactly once without --force: $(cat "$w/teardown.log")"
@@ -965,7 +966,7 @@ test_land_requires_opt_in_but_always_cleans_parked() {
   rc=0; out=$(run_park "$w" land lane --if-eligible 2>&1) || rc=$?
   [ "$rc" = 1 ] || fail "land-refused: exit $rc"
   [ "$out" = "cleanup-refused lane: PR $GH_URL merged; automatic cleanup refused: REFUSED: worktree has work not on any remote and not landed." ] || fail "land-refused: $out"
-  pass "merge-time cleanup requires opt-in for unparked lanes and always cleans parked lanes"
+  pass "merge-time cleanup is on by default, off under config/no-auto-release for unparked lanes, and always cleans parked lanes"
 }
 
 test_land_queue_fails_when_cleanup_request_cannot_be_written() {

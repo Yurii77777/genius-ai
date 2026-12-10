@@ -15,7 +15,7 @@ Start with the directory layout, then use the setting reference for the behavior
 | Persistent secondmates | [Secondmate routes](#secondmate-routes-datasecondmatesmd) |
 | Review bots on owned GitHub pull requests | [Contribution review bots](#contribution-review-bots-configcontribution-review-bots) |
 | Stopping idle workers while a PR awaits review, and cleanup on merge | [Park on review](#park-on-review) |
-| Releasing a finished scout without a manual teardown | [Auto release](#auto-release) |
+| Releasing a finished worker without a manual teardown | [Auto release](#auto-release) |
 | Disk used by idle Treehouse slots | [Treehouse pool hygiene](#treehouse-pool-hygiene-configpool-hygiene) |
 | Per-run overrides and tuning | [Environment variables](#environment-variables) |
 
@@ -886,14 +886,14 @@ The full behavior contract and command details are owned by [`bin/fm-park.sh`](.
 
 ## Auto release
 
-The optional local, gitignored `config/auto-release` presence flag opts this home into releasing a finished scout without a manual teardown, beside `config/auto-land` and `config/park-on-review`.
-With the flag present, the watcher's check sweep runs `bin/fm-auto-release.sh tick`.
-The tick tears down, through `bin/fm-teardown.sh` and never with `--force`, a task whose newest crew-declared status is `done`, whose current state reads done, and whose empty captain-decision inventory `bin/fm-captain-hold.sh complete <id> --none` accepts.
-The task is a scout whose `data/<id>/report.md` exists, or a direct-PR ship worker whose brief says `pr=none` (`bin/fm-brief.sh --pr none`: it pushes its branch and opens no PR), which has no `pr=`, a clean copy, and a HEAD reachable from a remote-tracking ref.
+Releasing a finished worker is on by default; the optional local, gitignored `config/no-auto-release` presence flag opts a home out.
+The watcher's check sweep runs `bin/fm-auto-release.sh tick`, and a merged lane is cleaned up by `bin/fm-park.sh land` without `config/auto-land`.
+The tick tears down, through `bin/fm-teardown.sh` and never with `--force`, a task whose newest crew-declared status is `done`, whose current state reads done (parked on review for a ship lane), and whose empty captain-decision inventory `bin/fm-captain-hold.sh complete <id> --none` accepts.
+The task is a scout whose `data/<id>/report.md` exists, or a direct-PR ship worker that opens no PR (`bin/fm-brief.sh --pr none`) or reported its PR ready (`pr=` recorded), with a clean copy and a HEAD reachable from a remote-tracking ref.
+A released ship worker with an open PR runs no further step: a fix goes to a new worker on the PR branch.
+After a release the day's feed gets one line, and each spawn that `bin/fm-spawn.sh` deferred for capacity of the same project (`state/.deferred-spawn-<id>`) starts again, oldest first, until one defers again.
 A teardown refusal stays a refusal and reaches the coordinator as one wake, once per distinct refusal text.
-A local-only ship worker and a ship worker with a PR of its own are not released by the flag.
-With the flag present, the inactive terminal outcome wake of a finished worker that carries no PR is published once and does not come back on later scans.
-With the file absent, the sweep runs no tick and the wake keeps its existing repeat behavior.
+A local-only ship worker is not released.
 The flag is home-local, is not inherited by secondmate homes, and takes effect on the next check sweep.
 The full contract is owned by [`bin/fm-auto-release.sh`](../bin/fm-auto-release.sh).
 

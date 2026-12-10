@@ -764,6 +764,10 @@ set -eu
 shopt -u patsub_replacement 2>/dev/null || true
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The exact command line, kept so a spawn deferred for capacity can be replayed
+# (record_deferred_spawn below).
+SPAWN_ARGV_QUOTED=$(printf '%q ' "$@")
+SPAWN_START_DIR=$PWD
 
 usage() {
   # The whole leading comment block, ending at the first line that is not a
@@ -4269,6 +4273,20 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] &&
   echo "error: spawn refused: project $PROJ_ABS has no commit yet (unborn HEAD), so there is nothing to branch a worktree from; make one commit in the project, for example 'git -C $PROJ_ABS commit --allow-empty -m \"chore: initial commit\"', then spawn again" >&2
   exit 1
 fi
+# A deferred spawn leaves its command line in state/.deferred-spawn-<id>, so the
+# worker starts by itself when a place frees: bin/fm-auto-release.sh replays the
+# record after it releases a worker of the same project, and the replay deletes
+# the record first (a spawn that defers again writes a new one). Only a fresh
+# ship or scout spawn defers, and the record never changes the deferral itself.
+record_deferred_spawn() {
+  local rec="$STATE/.deferred-spawn-$ID" tmp
+  tmp=$(mktemp "$STATE/.deferred-spawn-tmp.XXXXXX" 2>/dev/null) || return 0
+  {
+    printf '# project=%s\n' "$(basename "$PROJ_ABS")"
+    printf 'cd %q && FM_HOME=%q exec %q %s\n' "$SPAWN_START_DIR" "$FM_HOME" "$SCRIPT_DIR/fm-spawn.sh" "$SPAWN_ARGV_QUOTED"
+  } > "$tmp" 2>/dev/null && mv -f "$tmp" "$rec" 2>/dev/null || rm -f "$tmp"
+  return 0
+}
 # Project capacity admission (bin/fm-project-capacity-lib.sh owns the
 # declaration, what holds a place, and why this is race-safe). A fresh worker
 # for a project whose declared capacity is already held is deferred here, before
@@ -4317,7 +4335,8 @@ if [ -n "$SPAWN_PROJECT_CAPACITY" ]; then
     exit 1
   fi
   if [ "$FM_PROJECT_CAPACITY_OCCUPANTS" -ge "$SPAWN_PROJECT_CAPACITY" ]; then
-    echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID was not launched and its backlog item stays queued - dispatch it again once one of them records its ready PR or is cleaned up" >&2
+    echo "deferred: project $(basename "$PROJ_ABS") admits $SPAWN_PROJECT_CAPACITY worker(s) at once on this machine ($FM_PROJECT_CAPACITY_FILE) and $FM_PROJECT_CAPACITY_OCCUPANTS already hold a place ($FM_PROJECT_CAPACITY_OCCUPANT_IDS); task $ID was not launched and its backlog item stays queued - it starts by itself once one of them records its ready PR or is cleaned up" >&2
+    record_deferred_spawn
     exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
   fi
 fi
@@ -4346,7 +4365,8 @@ if [ "$RELAUNCH" -eq 0 ] && [ "$KIND" != secondmate ] && [ -e "$CONFIG/lane-capa
   case "$SPAWN_LANE_RC" in
     0) ;;
     75)
-      echo "deferred: task $ID was not launched and its backlog item stays queued - dispatch it again once this machine's lane capacity admits another lane" >&2
+      echo "deferred: task $ID was not launched and its backlog item stays queued - it starts by itself once this machine's lane capacity admits another lane" >&2
+      record_deferred_spawn
       exit "$FM_PROJECT_CAPACITY_DEFER_EXIT"
       ;;
     *)

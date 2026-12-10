@@ -1478,12 +1478,11 @@ SH
 }
 
 # A finished worker that carries no PR must not raise the presentation wake
-# again on every scan once it was published, when config/auto-release is
-# present. Without the flag the pending receipt keeps republishing, as before.
+# again on every scan once it was published, unless config/no-auto-release opts
+# out; then the pending receipt keeps republishing, as before.
 test_no_pr_outcome_is_presented_once_with_auto_release() {
   make_world presented-once
   write_child "$MAIN" child 'done: report written'
-  : > "$MAIN/config/auto-release"
   FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='status-log' \
     FM_FAKE_CREW_DETAIL='report written' run_reconcile "$MAIN" --startup
   [ "$(wake_count "$MAIN" 'inactive-outcome:')" = 1 ] || fail "the first scan did not queue the presentation"
@@ -1496,13 +1495,14 @@ test_no_pr_outcome_is_presented_once_with_auto_release() {
 
   make_world presented-repeats-without-flag
   write_child "$MAIN" child 'done: report written'
+  : > "$MAIN/config/no-auto-release"
   FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='status-log' \
     FM_FAKE_CREW_DETAIL='report written' run_reconcile "$MAIN" --startup
   : > "$MAIN/state/.wake-queue"
   FM_FAKE_CREW_STATE='done' FM_FAKE_CREW_SOURCE='status-log' \
     FM_FAKE_CREW_DETAIL='report written' run_reconcile "$MAIN" --startup
   [ "$(wake_count "$MAIN" 'inactive-outcome:')" = 1 ] || fail "without the flag the unacknowledged wake must keep its repeat behavior"
-  pass "a no-PR terminal outcome is presented once under config/auto-release and repeats without it"
+  pass "a no-PR terminal outcome is presented once by default and repeats under config/no-auto-release"
 }
 
 test_main_direct_terminal_presentation_receipt

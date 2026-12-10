@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Behavioral coverage for bin/fm-auto-release.sh, the opt-in (config/auto-release)
-# release of a scout whose report is delivered.
+# Behavioral coverage for bin/fm-auto-release.sh, the default-on release (opt out
+# with config/no-auto-release) of a finished worker, the day-feed line and the
+# replay of spawns deferred for capacity.
 # The crew-state read, the captain-call attestation and the teardown are stub
 # executables, so each case pins what the tick decides and which calls it makes.
 set -u
@@ -36,6 +37,10 @@ printf 'teardown %s\n' "$*" >> "${FM_FAKE_CALLS:?}"
 [ -z "${FM_FAKE_TEARDOWN_OUT:-}" ] || printf '%s\n' "$FM_FAKE_TEARDOWN_OUT" >&2
 exit "${FM_FAKE_TEARDOWN_RC:-0}"
 SH
+  cat > "$WORLD/bin/feed" <<'SH'
+#!/usr/bin/env bash
+printf 'feed %s\n' "$*" >> "${FM_FAKE_CALLS:?}"
+SH
   chmod +x "$WORLD"/bin/*
 }
 
@@ -57,23 +62,25 @@ run_tick() {
     FM_AUTO_RELEASE_CREW_STATE_BIN="$WORLD/bin/crew-state" \
     FM_AUTO_RELEASE_HOLD_BIN="$WORLD/bin/hold" \
     FM_AUTO_RELEASE_TEARDOWN_BIN="$WORLD/bin/teardown" \
+    FM_AUTO_RELEASE_FEED_BIN="$WORLD/bin/feed" \
+    FM_AUTO_RELEASE_REPLAY_FOREGROUND=1 \
     "$RELEASE" tick
 }
 
 calls() { cat "$WORLD/calls"; }
 
-test_without_the_flag_nothing_is_read_or_released() {
+test_opt_out_flag_releases_nothing() {
   make_world noflag
+  : > "$HOME_DIR/config/no-auto-release"
   add_task s1 scout 'done [at=1]: report written' report
   run_tick >/dev/null
-  [ -z "$(calls)" ] || fail "tick acted without config/auto-release: $(calls)"
-  pass "without config/auto-release the tick does nothing"
+  [ -z "$(calls)" ] || fail "tick acted despite config/no-auto-release: $(calls)"
+  pass "with config/no-auto-release the tick does nothing"
 }
 
 test_finished_scout_is_attested_then_torn_down_without_force() {
   local out
   make_world release
-  : > "$HOME_DIR/config/auto-release"
   add_task s1 scout 'done [at=1]: report written' report
   out=$(run_tick)
   [ -z "$out" ] || fail "a released scout must print nothing: $out"
@@ -90,7 +97,6 @@ test_finished_scout_is_attested_then_torn_down_without_force() {
 
 test_ineligible_tasks_are_left_alone() {
   make_world ineligible
-  : > "$HOME_DIR/config/auto-release"
   add_task noreport scout 'done [at=1]: x'
   add_task working scout 'done [at=1]: x
 working [at=2]: back to work' report
@@ -100,7 +106,6 @@ working [at=2]: back to work' report
   run_tick >/dev/null
   [ -z "$(calls | grep -E '^(hold|teardown)')" ] || fail "an ineligible task was released: $(calls)"
   make_world busy
-  : > "$HOME_DIR/config/auto-release"
   add_task s2 scout 'done [at=1]: x' report
   FM_FAKE_CREW_STATE=working run_tick >/dev/null
   [ -z "$(calls | grep -E '^(hold|teardown)')" ] || fail "a scout whose current state is not done was released: $(calls)"
@@ -110,7 +115,6 @@ working [at=2]: back to work' report
 test_open_decision_skips_the_scout_silently() {
   local out
   make_world decision
-  : > "$HOME_DIR/config/auto-release"
   add_task s1 scout 'done [at=1]: report written' report
   out=$(FM_FAKE_HOLD_RC=1 run_tick)
   [ -z "$out" ] || fail "an open decision must not raise a refusal: $out"
@@ -121,7 +125,6 @@ test_open_decision_skips_the_scout_silently() {
 test_teardown_refusal_is_reported_once() {
   local out second third
   make_world refused
-  : > "$HOME_DIR/config/auto-release"
   add_task s1 scout 'done [at=1]: report written' report
   out=$(FM_FAKE_TEARDOWN_RC=1 FM_FAKE_TEARDOWN_OUT='REFUSED: worktree holds unlanded work' run_tick)
   assert_contains "$out" "release-refused s1" "a teardown refusal did not reach the coordinator"
@@ -151,12 +154,10 @@ add_ship() {
 
 test_ship_without_a_pr_is_released_only_when_pushed_and_clean() {
   make_world ship
-  : > "$HOME_DIR/config/auto-release"
   add_ship okship pr_policy=none
   SHIP_PUSHED=0 add_ship unpushed pr_policy=none
   SHIP_DIRTY=1 add_ship dirty pr_policy=none
   add_ship nopolicy
-  add_ship haspr pr_policy=none pr=https://example.test/o/r/pull/1
   add_ship localonly pr_policy=none
   sed -i.bak 's/^mode=direct-PR/mode=local-only/' "$HOME_DIR/state/localonly.meta"
   run_tick >/dev/null
@@ -164,17 +165,98 @@ test_ship_without_a_pr_is_released_only_when_pushed_and_clean() {
   assert_not_contains "$(calls)" "teardown unpushed" "an unpushed worker was released"
   assert_not_contains "$(calls)" "teardown dirty" "a worker with uncommitted work was released"
   assert_not_contains "$(calls)" "teardown nopolicy" "a worker without pr=none was released"
-  assert_not_contains "$(calls)" "teardown haspr" "a worker with a PR of its own was released"
   assert_not_contains "$(calls)" "teardown localonly" "a local-only worker was released"
   assert_not_contains "$(calls)" "--force" "teardown must never be forced"
-  pass "a pr=none ship worker is released only when pushed and clean; local-only and PR-owning workers never"
+  pass "a pr=none ship worker is released only when pushed and clean; local-only workers never"
 }
 
-test_without_the_flag_nothing_is_read_or_released
+test_ship_with_a_ready_pr_is_released_and_the_slot_is_announced() {
+  local out
+  make_world readypr
+  add_ship pr1 pr=https://example.test/o/r/pull/7
+  out=$(run_tick)
+  [ -z "$out" ] || fail "a released ship worker must print nothing: $out"
+  assert_contains "$(calls)" "hold complete pr1 --none" "the decision inventory was not attested"
+  assert_contains "$(calls)" "teardown pr1" "a ship worker with a ready PR was not released"
+  assert_not_contains "$(calls)" "--force" "teardown must never be forced"
+  assert_contains "$(calls)" "feed add Звільнила слот: pr1" "the release is not in the day's feed"
+  pass "a ship worker that reported its PR ready is released, with one feed line"
+}
+
+test_ship_with_a_pr_is_kept_while_working_or_unpushed_or_decision() {
+  make_world keptpr
+  add_ship busy pr=https://example.test/o/r/pull/1
+  SHIP_PUSHED=0 add_ship unpushed pr=https://example.test/o/r/pull/2
+  SHIP_DIRTY=1 add_ship dirty pr=https://example.test/o/r/pull/3
+  add_ship decision pr=https://example.test/o/r/pull/4
+  printf 'working [at=2]: fixing review\n' >> "$HOME_DIR/state/busy.status"
+  run_tick >/dev/null
+  assert_not_contains "$(calls)" "teardown busy" "a worker that resumed work was released"
+  assert_not_contains "$(calls)" "teardown unpushed" "an unpushed head was released"
+  assert_not_contains "$(calls)" "teardown dirty" "uncommitted work was released"
+  make_world keptdecision
+  add_ship decision pr=https://example.test/o/r/pull/4
+  FM_FAKE_HOLD_RC=1 run_tick >/dev/null
+  assert_not_contains "$(calls)" "teardown" "a ship worker with an open captain decision was released"
+  assert_not_contains "$(calls)" "feed add" "a kept worker announced a release"
+  pass "a PR worker that works, is unpushed, dirty or holds an open decision is kept"
+}
+
+test_parked_ship_lane_is_released() {
+  make_world parkedship
+  add_ship parked pr=https://example.test/o/r/pull/5
+  : > "$HOME_DIR/state/parked.review-park"
+  FM_FAKE_CREW_STATE=parked run_tick >/dev/null
+  assert_contains "$(calls)" "teardown parked" "a ship lane parked on review was not released"
+  pass "a ship lane parked on review is released"
+}
+
+test_deferred_spawn_starts_after_a_release_of_its_project() {
+  local mark="$TMP_ROOT/replayed"
+  make_world deferred
+  rm -f "$mark"
+  add_ship pr1 pr=https://example.test/o/r/pull/7
+  local project
+  project=$(basename "$WORLD/wt-pr1")
+  printf '# project=%s\ncd %s && touch %s-first\n' "$project" "$WORLD" "$mark" > "$HOME_DIR/state/.deferred-spawn-q1"
+  sleep 1
+  printf '# project=%s\ncd %s && touch %s-second; exit 75\n' "$project" "$WORLD" "$mark" > "$HOME_DIR/state/.deferred-spawn-q2"
+  sleep 1
+  printf '# project=%s\ncd %s && touch %s-third\n' "$project" "$WORLD" "$mark" > "$HOME_DIR/state/.deferred-spawn-q3"
+  printf '# project=other\ncd %s && touch %s-other\n' "$WORLD" "$mark" > "$HOME_DIR/state/.deferred-spawn-q4"
+  run_tick >/dev/null
+  [ -e "$mark-first" ] || fail "the oldest deferred spawn did not start after the release"
+  [ -e "$mark-second" ] || fail "the second deferred spawn did not start"
+  [ ! -e "$mark-third" ] || fail "a spawn after one that deferred again must wait"
+  [ ! -e "$mark-other" ] || fail "a deferred spawn of another project started"
+  [ ! -e "$HOME_DIR/state/.deferred-spawn-q1" ] || fail "a replayed record was kept"
+  [ -e "$HOME_DIR/state/.deferred-spawn-q4" ] || fail "a record of another project was removed"
+  pass "a release replays the project's deferred spawns, oldest first, until one defers again"
+}
+
+test_a_refused_teardown_replays_nothing() {
+  local mark="$TMP_ROOT/replayed-refused" project
+  make_world refusedreplay
+  add_ship pr1 pr=https://example.test/o/r/pull/7
+  project=$(basename "$WORLD/wt-pr1")
+  printf '# project=%s\ncd %s && touch %s\n' "$project" "$WORLD" "$mark" > "$HOME_DIR/state/.deferred-spawn-q1"
+  FM_FAKE_TEARDOWN_RC=1 FM_FAKE_TEARDOWN_OUT='REFUSED: unlanded work' run_tick >/dev/null
+  [ ! -e "$mark" ] || fail "a deferred spawn started although the teardown refused"
+  assert_not_contains "$(calls)" "feed add" "a refused release was announced"
+  pass "a refused teardown frees nothing: no feed line, no replay"
+}
+
+test_opt_out_flag_releases_nothing
 test_finished_scout_is_attested_then_torn_down_without_force
 test_ineligible_tasks_are_left_alone
 test_open_decision_skips_the_scout_silently
 test_teardown_refusal_is_reported_once
 test_ship_without_a_pr_is_released_only_when_pushed_and_clean
+
+test_ship_with_a_ready_pr_is_released_and_the_slot_is_announced
+test_ship_with_a_pr_is_kept_while_working_or_unpushed_or_decision
+test_parked_ship_lane_is_released
+test_deferred_spawn_starts_after_a_release_of_its_project
+test_a_refused_teardown_replays_nothing
 
 echo "# all fm-auto-release tests passed"
