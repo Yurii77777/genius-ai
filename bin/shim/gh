@@ -10,6 +10,9 @@ IFS=: read -r -a dirs <<<"$PATH"
 for d in "${dirs[@]}"; do
   [ -n "$d" ] && [ -x "$d/gh" ] || continue
   [ "$(cd "$d" 2>/dev/null && pwd -P)" = "$self" ] && continue
+  # another copy of this shim (a worker worktree puts its own bin/shim first): skipping only $self made two shims
+  # call each other forever (2026-12-10, hundreds of gh/ghuser processes, load 100).
+  grep -q "bin/lib/ghuser.py" "$d/gh" 2>/dev/null && continue
   real="$d/gh"
   break
 done
