@@ -1,0 +1,112 @@
+{
+  "name": "Male",
+  "blink": [
+    23,
+    24
+  ],
+  "mouth": [
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "focus": "Bip01 Head",
+  "facing": 1,
+  "distance": 0.85,
+  "lift": 0.06,
+  "cards": {
+    "material": "m002_opacity",
+    "texture": "male.hair.png"
+  },
+  "speech": {
+    "jaw": [
+      39
+    ],
+    "funnel": [
+      46
+    ],
+    "pucker": [
+      52
+    ],
+    "stretch": [
+      60,
+      61
+    ],
+    "upper": [
+      62,
+      63
+    ]
+  },
+  "face": {
+    "browDownLeft": [
+      15
+    ],
+    "browDownRight": [
+      16
+    ],
+    "browInnerUp": [
+      17
+    ],
+    "browOuterUpLeft": [
+      18
+    ],
+    "browOuterUpRight": [
+      19
+    ],
+    "cheekSquintLeft": [
+      21
+    ],
+    "cheekSquintRight": [
+      22
+    ],
+    "eyeSquintLeft": [
+      33
+    ],
+    "eyeSquintRight": [
+      34
+    ],
+    "eyeWideLeft": [
+      35
+    ],
+    "eyeWideRight": [
+      36
+    ],
+    "mouthFrownLeft": [
+      44
+    ],
+    "mouthFrownRight": [
+      45
+    ],
+    "mouthSmileLeft": [
+      58
+    ],
+    "mouthSmileRight": [
+      59
+    ],
+    "eyeLookDownLeft": [
+      25
+    ],
+    "eyeLookDownRight": [
+      26
+    ],
+    "eyeLookInLeft": [
+      27
+    ],
+    "eyeLookInRight": [
+      28
+    ],
+    "eyeLookOutLeft": [
+      29
+    ],
+    "eyeLookOutRight": [
+      30
+    ],
+    "eyeLookUpLeft": [
+      31
+    ],
+    "eyeLookUpRight": [
+      32
+    ]
+  }
+}

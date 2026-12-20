@@ -140,7 +140,7 @@ voices played one after another, each with its timeline):
 
 ## Swap the model
 
-The models are GLB files (glTF 2.0 binary) and stay out of the repo, under `data/genius-avatar-abstract/model/`:
+The models are GLB files (glTF 2.0 binary) in the repo, under `avatar/models/` (a copy under `data/genius-avatar-abstract/model/` wins when it is there):
 `female.glb` and `male.glb`, each with its sidecar and its hair picture. `avatar/run model.glb` or
 `GENIUS_AVATAR_MODEL=…` opens one other model instead.
 A sidecar with the same name and `.json` says which morph targets do what:
@@ -189,8 +189,8 @@ SceneKit with one `SCNMorpher` per face primitive.
 [Microsoft Rocketbox avatar library](https://github.com/microsoft/Microsoft-Rocketbox): realistic heads with
 175 blend shapes (15 visemes, 52 ARKit shapes, FACS action units).
 Licence: MIT, «Copyright (c) 2020 Microsoft», in the repository's `LICENSE.md` (a copy is in
-`data/genius-avatar-abstract/model/src/LICENSE.md`). MIT asks that the copyright and permission notice go with copies
-of the files; the models stay in `data/`, with that copy, and are not committed here.
+`avatar/models/LICENSE.md`). MIT asks that the copyright and permission notice go with copies
+of the files; that copy goes with the models in `avatar/models/`.
 
 Made from the FBX with [FBX2glTF](https://github.com/facebookincubator/FBX2glTF) 0.9.7 (BSD), the hair from
 `f008_opacity_color.tga` / `m002_opacity_color.tga` turned into PNG with `sips` (1024 px):

@@ -11,7 +11,7 @@
 # a pid counts only while that process is alive and is GeniusAvatar. Log: state/avatar-window.log.
 #   GENIUS_HOME          the home whose voice/run/speaking.json drives the mouth and whose state/ keeps the pid (default: this repo)
 #   GENIUS_AVATAR_MODEL  the model, when no argument is given (default: the female character, then the male one,
-#                        of data/genius-avatar-abstract/model/; the window's key C switches between them)
+#                        of avatar/models/, or of data/genius-avatar-abstract/model/ when it is there; the window's key C switches between them)
 #   GENIUS_AVATAR_LOOK   the look it opens with: cyan or pink (female), blue or green (male), keys 1 2 3 4 in the window;
 #                        by default avatar.look of genius.config.json (bin/genius avatar), else by its gender: male → blue, otherwise cyan
 #   GENIUS_AVATAR_BIN    another binary (tests)
@@ -28,7 +28,9 @@ look=${GENIUS_AVATAR_LOOK:-$look}
 
 cmd=run
 case ${1:-} in start|stop|toggle|status) cmd=$1; shift ;; esac
+# The models: a copy in data/ (an older setup) wins, else the ones shipped in avatar/models/.
 dir=$home/data/genius-avatar-abstract/model
+[[ -f $dir/female.glb ]] || dir=${self:h}/models
 if [[ -n ${1:-} ]]; then models=("$1")
 elif [[ -n ${GENIUS_AVATAR_MODEL:-} ]]; then models=("$GENIUS_AVATAR_MODEL")
 else models=("$dir/female.glb"); [[ -f $dir/male.glb ]] && models+=("$dir/male.glb")
