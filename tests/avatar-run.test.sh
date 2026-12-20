@@ -91,3 +91,11 @@ mkdir -p "$TMP/herdr/layouts"; echo '{"id":"root","children":[{"id":"genius","si
 GENIUS_AVATAR_LOOK=mavka "$RUN" start 2>"$TMP/err" && fail "start with an unknown look succeeded"
 grep -q "no look" "$TMP/err" || fail "no look reason: $(cat "$TMP/err")"
 pass "the default characters (female first) and the look reach the window; an unknown look is an error"
+
+# With no copy in data/, the characters shipped in the repo (avatar/models/) open.
+rm -rf "$mdir"; rm -f "$pidf"
+(unset GENIUS_AVATAR_MODEL; FAKE_ARGS="$TMP/args" GENIUS_AVATAR_LOOK=cyan HERDR_APP_HOME="$TMP/herdr" "$RUN" start) || fail "start with the shipped characters failed"
+"$RUN" stop
+tr '\n' ' ' <"$TMP/args" | grep -q -- "--model $ROOT/avatar/models/female.glb --model $ROOT/avatar/models/male.glb " \
+  || fail "the shipped models did not reach the window: $(tr '\n' ' ' <"$TMP/args")"
+pass "without a copy in data/, the models shipped in avatar/models/ open"
